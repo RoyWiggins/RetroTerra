@@ -1,0 +1,139 @@
+"""Tests for the add-on's file readers (no Blender needed):
+
+    python3 -m unittest discover -s terragen_port/blender/tests -p 'test_*.py'
+"""
+import glob
+import math
+import os
+import struct
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, '..', 'io_import_terragen'))
+import formats  # noqa: E402
+
+DIST = os.path.join(HERE, '..', '..', 'dist')
+
+
+def make_ter(w, h, heights, scale=30.0, hscale=100, base=0):
+    """A .ter as Terragen writes it: fixed-size chunks, then ALTW with int16 heights."""
+    out = bytearray(b'TERRAGENTERRAIN ')
+    out += b'SIZE' + struct.pack('<hh', min(w, h) - 1, 0)
+    out += b'XPTS' + struct.pack('<hh', w, 0)
+    out += b'YPTS' + struct.pack('<hh', h, 0)
+    out += b'SCAL' + struct.pack('<fff', scale, scale, scale)
+    out += b'CRAD' + struct.pack('<f', 6370.0)
+    out += b'CRVM' + struct.pack('<I', 0)
+    out += b'ALTW' + struct.pack('<hh', hscale, base)
+    out += struct.pack('<%dh' % (w * h), *heights)
+    if len(out) % 4:
+        out += b'\0' * (4 - len(out) % 4)
+    out += b'EOF '
+    return bytes(out)
+
+
+def chunk(tag, data):
+    data = bytes(data)
+    return tag.encode('latin1') + struct.pack('<I', len(data)) + data + b'\0' * (-len(data) % 4)
+
+
+class TerTests(unittest.TestCase):
+    def test_heights_and_scale(self):
+        w, h = 5, 3
+        raw = [(x - 2) * 1000 + y * 10 for y in range(h) for x in range(w)]
+        t = formats.read_ter(make_ter(w, h, raw, scale=10.0, hscale=200, base=5))
+        self.assertEqual((t.w, t.h), (w, h))
+        self.assertAlmostEqual(t.scale, 10.0)
+        # metres = (base + v * hscale / 65536) * z scale, rows south to north, x fastest
+        for i, v in enumerate(raw):
+            self.assertAlmostEqual(float(t.heights[i]), (5 + v * 200 / 65536.0) * 10.0, places=3)
+
+    def test_rejects_other_files(self):
+        with self.assertRaises(formats.TerragenFormatError):
+            formats.read_ter(b'not a terrain at all, sorry')
+
+
+class ChunkTests(unittest.TestCase):
+    def test_world_file_groups(self):
+        sun = chunk('HEAD', struct.pack('<f', 123.0)) + chunk('ALT ', struct.pack('<f', 17.0))
+        body = (chunk('CAMX', struct.pack('<f', 11.0)) + chunk('ZOOM', struct.pack('<f', 2.5))
+                + chunk('ATLI', chunk('SUN ', sun)) + chunk('WATR', chunk('LEVL', struct.pack('<f', -7.0))))
+        d = formats.read_chunks(b'TERRAGENWORLD2  ' + body)
+        self.assertEqual(d['kind'], 'world')
+        self.assertAlmostEqual(d['CAMX'], 11.0)
+        self.assertAlmostEqual(d['ATLI']['SUN ']['HEAD'], 123.0)
+        self.assertAlmostEqual(d['WATR']['LEVL'], -7.0)
+
+    def test_shipped_atmospheres(self):
+        files = sorted(glob.glob(os.path.join(DIST, '*.atm')))
+        self.assertTrue(files)
+        for f in files:
+            d = formats.read_chunks(f)
+            # Mars6dawn.atm ships with a world file's header; its lighting reads the same way
+            self.assertIn(d['kind'], ('atmosphere', 'world'), f)
+            self.assertIn('SUN ', d['ATLI'], f)
+
+
+class SurfaceTests(unittest.TestCase):
+    def test_shipped_surfaces(self):
+        files = sorted(glob.glob(os.path.join(DIST, '*.srf')))
+        self.assertTrue(files)
+        for f in files:
+            layers = formats.read_srf(f)
+            self.assertTrue(layers, f)
+            for i, L in enumerate(layers):
+                self.assertTrue(all(0.0 <= c <= 1.0 for c in L.colour), (f, L.name))
+                self.assertLess(L.parent, i, (f, L.name))
+
+    def test_grass_and_snow(self):
+        layers = formats.read_srf(os.path.join(DIST, 'GrassAndSnow2.srf'))
+        self.assertEqual([L.name for L in layers], ['Dark rock', 'Grass', 'Light grass', 'Dark grass', 'Snow'])
+        snow = layers[4]
+        self.assertEqual(snow.parent, 0)
+        self.assertTrue(snow.alt[0])
+        self.assertAlmostEqual(snow.alt[2], -30.0)
+
+
+class SceneTests(unittest.TestCase):
+    def setUp(self):
+        self.ter = formats.read_ter(make_ter(9, 9, [0] * 81, scale=30.0))
+
+    def test_defaults(self):
+        s = formats.scene_settings(self.ter, None, None)
+        self.assertAlmostEqual(s['zoom'], math.sqrt(2), places=4)
+        self.assertAlmostEqual(s['water_level'], -10 * 30.0)
+        self.assertEqual(s['image'], (640, 480))
+
+    def test_world_positions_in_metres(self):
+        cam = (chunk('CAMX', struct.pack('<f', 4.0)) + chunk('CAMY', struct.pack('<f', 2.0))
+               + chunk('CAMZ', struct.pack('<f', 1.0)))
+        world = formats.read_chunks(b'TERRAGENWORLD2  ' + chunk('WLDG', cam))
+        s = formats.scene_settings(self.ter, world, formats.read_chunks(os.path.join(DIST, 'Standard_average.atm')))
+        self.assertEqual(tuple(round(v, 3) for v in s['camera']), (120.0, 60.0, 30.0))
+        self.assertAlmostEqual(s['sun_heading'], -60.0)
+
+    def test_camera_basis(self):
+        f, r, u = formats.camera_basis((0, 0, 0), (0, 10, 0), 0.0)
+        for a, b in ((f, (0, 1, 0)), (u, (0, 0, 1))):
+            for x, y in zip(a, b):
+                self.assertAlmostEqual(x, y, places=5)
+        self.assertAlmostEqual(sum(x * y for x, y in zip(f, r)), 0.0, places=5)
+
+    def test_sun_direction(self):
+        x, y, z = formats.sun_direction(90.0, 0.0)     # heading 90: east (+x)
+        self.assertAlmostEqual(x, 1.0, places=5)
+        self.assertAlmostEqual(z, 0.0, places=5)
+
+    def test_roughness(self):
+        try:
+            import numpy  # noqa: F401
+        except ImportError:
+            self.skipTest('needs numpy')
+        r = formats.roughness_map(self.ter)
+        self.assertEqual(len(r), 81)
+        self.assertEqual(float(max(r)), 0.0)
+
+
+if __name__ == '__main__':
+    unittest.main()

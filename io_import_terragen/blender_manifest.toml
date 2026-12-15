@@ -1,0 +1,14 @@
+schema_version = "1.0.0"
+
+id = "io_import_terragen"
+version = "0.1.0"
+name = "Terragen Classic importer"
+tagline = "Import Terragen 0.9 terrains, surface maps, worlds and atmospheres"
+maintainer = "scratch-space"
+type = "add-on"
+blender_version_min = "4.2.0"
+license = ["SPDX:GPL-3.0-or-later"]
+tags = ["Import-Export"]
+
+[permissions]
+files = "Read Terragen terrain, surface, world and atmosphere files"
