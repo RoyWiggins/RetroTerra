@@ -59,27 +59,37 @@ The light was fitted to the engine's own renders (run headless through the WebAs
   coverage less its altitude and slope terms, with the layer's variation setting both), with the
   noise spread measured on the engine's snow over flat ground. Each layer is looked up once per
   small cube about a pixel across, as the engine shades, with most of its noise changing cube to
-  cube, so snow and grass come in specks. Slopes are the triangles' own, plus the parent layer's
-  bumps down to the layer's smallest features.
-- **Rock grain:** the engine's bumps are octaves of noise from 4 grid units down to the pixel, read
-  at each cube's position on the ground, so cubes above one another on a cliff share them and
-  the grain runs down the face in streaks. They tilt the shading normal (at 0.45 of their slope
-  test strength, which scored best) over a smooth surface. Much of this follows the web
-  preview's shader, checked against the engine's renders.
+  cube, so snow and grass come in specks. As in the engine's code, a layer with slope limits is
+  tested twice: first with the parent's bumps down to its smallest features, then, where it only
+  partly covers, again with bumps down to the pixel, which breaks the edges of snow and grass into
+  specks instead of smooth blobs.
+- **Slope:** the engine measures slope as the height difference across one grid unit, on
+  triangles split from each cell's (x+1, y) corner to its (x, y+1) corner. The importer splits its
+  mesh the same way and reads that slope from a copy of the heights stored as a float image, so
+  it bends smoothly across triangle edges instead of jumping.
+- **Rock grain:** the engine's bumps are octaves from 4 grid units down to the pixel, each the
+  slope of one noise, read at each cube's position on the ground. Cubes above one another on a
+  cliff share them, so the grain runs down the face in thin light and dark streaks, strongest
+  with the sun across the face. They tilt the shading normal at 0.7 of their slope test strength,
+  which scored best. Much of this follows the web preview's shader and the engine's own code
+  (shade_point, surface_shade, layer_bumps and layer_coverage), checked against its renders.
 
 Scored with NVIDIA's FLIP (0 is identical) at 320 × 240 against the engine:
 
-| View | Start | Sun, sky, haze | Cliffs |
-|---|---|---|---|
-| Snowy islands, `Standard_average` | 0.511 | 0.374 | 0.365 |
-| Cliff face, `Standard_average` | 0.533 | 0.355 | 0.322 |
-| Sand and grass by water, `Clear_average` | 0.320 | 0.289 | 0.287 |
-| Desert from above, `Dense_average` | 0.547 | 0.331 | 0.326 |
-| Close cliff 1, `GrassAndSnow2` |  | 0.328 | 0.289 |
-| Close cliff 2, `GrassAndSnow2` |  | 0.277 | 0.256 |
-| Close cliff 3, `GrassAndSnow2` |  | 0.289 | 0.251 |
-| Close cliff 4, `GrassAndSand2`, `Clear_average` |  | 0.315 | 0.313 |
-| Mean of all eight |  | 0.320 | 0.301 |
+| View | Start | Sun, sky, haze | Cliffs | Engine's slope and coverage |
+|---|---|---|---|---|
+| Snowy islands, `Standard_average` | 0.511 | 0.374 | 0.365 | 0.372 |
+| Cliff face, `Standard_average` | 0.533 | 0.355 | 0.322 | 0.311 |
+| Sand and grass by water, `Clear_average` | 0.320 | 0.289 | 0.287 | 0.288 |
+| Desert from above, `Dense_average` | 0.547 | 0.331 | 0.326 | 0.327 |
+| Close cliff 1, `GrassAndSnow2` |  | 0.328 | 0.289 | 0.283 |
+| Close cliff 2, `GrassAndSnow2` |  | 0.277 | 0.256 | 0.249 |
+| Close cliff 3, `GrassAndSnow2` |  | 0.289 | 0.251 | 0.245 |
+| Close cliff 4, `GrassAndSand2`, `Clear_average` |  | 0.315 | 0.313 | 0.312 |
+| Mean of all eight |  | 0.320 | 0.301 | 0.298 |
+
+The snowy islands view is a little worse: its nearest slope comes out snowier than the engine's,
+which puts grass there.
 
 Not done or not checked:
 

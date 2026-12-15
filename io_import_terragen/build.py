@@ -70,11 +70,15 @@ ATM_DIM = (0.2, 1.45)               # per airmass, times (HVAL - 0.2) and (BVAL 
 SKY_STD = (0.125, 0.3125, 1.0)      # Standard_average's blue sky colour
 CELL_PIXELS = 1.0                   # the engine's shading cubes, in pixels across (power-of-two sizes)
 TRI = 1.0                           # slopes for the layers' tests: 1 from the triangles, as the engine's, 0 smooth
-BUMP_NOISE_SD = 0.16                # Blender's 2D noise, one octave, colour channel
-BUMP_SLOPE = 0.0                    # fine bumps' growth with slope (gpu3d.js 0.15; 0 scored best here)
-SHADE_TRI = 0.0                     # the same for the shading normal (smooth scored better)
-BUMP_SHADE = 0.45                   # the bumps' tilt of the shading normal, times the slope test's (FLIP)
+BUMP_GRAD_SD = 0.44                 # spread of the slope of Blender's 2D noise (one octave), per axis
+BUMP_EPS = 0.15                     # step for its slope, in the noise's own units
+BUMP_SLOPE = 0.15                   # fine bumps' growth with slope (gpu3d.js 0.15; scored best with the rest)
+SHADE_TRI = 1.0                     # the same for the shading normal (with ENGINE_GRAD, 1 scores best)
+BUMP_SHADE = 0.7                    # the bumps' tilt of the shading normal, times the slope test's (FLIP)
 FINE_W = 0.9                        # share of the coverage noise's spread that changes cube to cube
+TWO_PASS = True                     # surface_shade's second, finer coverage test (breaks up snow edges)
+ENGINE_GRAD = True                  # slope as the engine's shade_point measures it, from a height texture
+FINE_U = 0.03                       # bound on the cube noise's quantile; trims lone bright cubes
 SUN_K = 0.97                        # flat white ground in full sun, fitted at 15, 30 and 60 degrees
 SKY_AMBIENT = 1.0                   # extra light the sky gives surfaces over what the camera sees
 
@@ -169,7 +173,9 @@ def build_terrain_mesh(name, terrain, step=1, smooth=True):
     # quads, counter-clockwise seen from above
     idx = np.arange(nx * ny).reshape(ny, nx)
     a = idx[:-1, :-1].ravel(); b = idx[:-1, 1:].ravel(); c = idx[1:, 1:].ravel(); d = idx[1:, :-1].ravel()
-    loops = np.stack([a, b, c, d], axis=1).ravel().astype(np.int32)
+    # Starting each quad at b makes Blender split it along b-d, from (x+1, y) to (x, y+1): the
+    # engine's terrain_height uses that diagonal, and the cliffs' facets follow it
+    loops = np.stack([b, c, d, a], axis=1).ravel().astype(np.int32)
     nf = len(a)
     me = bpy.data.meshes.new(name)
     me.vertices.add(nx * ny)
@@ -202,6 +208,68 @@ def default_layers():
     L.name = 'Default'
     L.colour = (0.18, 0.16, 0.12)
     return [L]
+
+
+def _height_image(name, terrain):
+    """The heightfield as a float image, one texel per grid point (for _engine_gradient)."""
+    import numpy as np
+    w, h = terrain.w, terrain.h
+    z = np.asarray(terrain.heights, dtype=np.float32).reshape(h, w)
+    img = bpy.data.images.new(name, w, h, alpha=False, float_buffer=True)
+    try:
+        img.colorspace_settings.name = 'Non-Color'   # first: setting it clears the pixels
+    except TypeError:
+        pass
+    px = np.empty((h, w, 4), dtype=np.float32)
+    px[..., 0] = px[..., 1] = px[..., 2] = z
+    px[..., 3] = 1.0
+    img.pixels.foreach_set(px.ravel())
+    img.file_format = 'OPEN_EXR'
+    try:
+        img.pack()
+    except RuntimeError:
+        pass
+    return img
+
+
+def _engine_gradient(T, img, terrain, gx, gy):
+    """The ground's slope as the engine's shade_point takes it: central differences of
+    terrain_height at +-0.5 grid, where terrain_height is linear over the two triangles of a
+    cell split from (x+1, y) to (x, y+1).  So the slope is the triangles' own, blended across
+    their edges over a grid unit, and never jumps.  Returns (dz/dx, dz/dy), metres per metre."""
+    w, h = terrain.w, terrain.h
+
+    def texel(i, j):
+        v = T.node('ShaderNodeCombineXYZ')
+        T.link(T.math('DIVIDE', T.math('ADD', i, 0.5), float(w)), v.inputs[0])
+        T.link(T.math('DIVIDE', T.math('ADD', j, 0.5), float(h)), v.inputs[1])
+        tex = T.node('ShaderNodeTexImage')
+        tex.image = img
+        tex.interpolation = 'Closest'
+        tex.extension = 'EXTEND'
+        T.link(v.outputs[0], tex.inputs['Vector'])
+        sc = T.node('ShaderNodeSeparateColor')
+        T.link(tex.outputs['Color'], sc.inputs[0])
+        return sc.outputs[0]
+
+    def height(x, y):
+        i, j = T.math('FLOOR', x), T.math('FLOOR', y)
+        fx, fy = T.math('SUBTRACT', x, i), T.math('SUBTRACT', y, j)
+        i1, j1 = T.math('ADD', i, 1.0), T.math('ADD', j, 1.0)
+        h00, h10, h01, h11 = texel(i, j), texel(i1, j), texel(i, j1), texel(i1, j1)
+        # fx + fy < 1: h00 + (h10 - h00) fx + (h01 - h00) fy
+        lo = T.math('ADD', h00, T.math('ADD', T.math('MULTIPLY', T.math('SUBTRACT', h10, h00), fx),
+                                        T.math('MULTIPLY', T.math('SUBTRACT', h01, h00), fy)))
+        # otherwise: h11 + (h01 - h11)(1 - fx) + (h10 - h11)(1 - fy)
+        hi = T.math('ADD', h11, T.math('ADD', T.math('MULTIPLY', T.math('SUBTRACT', h01, h11), T.math('SUBTRACT', 1.0, fx)),
+                                        T.math('MULTIPLY', T.math('SUBTRACT', h10, h11), T.math('SUBTRACT', 1.0, fy))))
+        upper = T.math('GREATER_THAN', T.math('ADD', fx, fy), 1.0)
+        return T.mix_f(upper, lo, hi)
+
+    inv = 1.0 / terrain.scale
+    dx = T.math('SUBTRACT', height(T.math('ADD', gx, 0.5), gy), height(T.math('SUBTRACT', gx, 0.5), gy))
+    dy = T.math('SUBTRACT', height(gx, T.math('ADD', gy, 0.5)), height(gx, T.math('SUBTRACT', gy, 0.5)))
+    return T.math('MULTIPLY', dx, inv), T.math('MULTIPLY', dy, inv)
 
 
 def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, haze=None, pixel_angle=None):
@@ -259,14 +327,14 @@ def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, h
         wn.noise_dimensions = '4D'
         T.link(cell, wn.inputs['Vector'])
         _sock(wn.inputs, 'W').default_value = seed * 7.31 + 0.17
-        u = T.math('MINIMUM', T.math('MAXIMUM', _sock(wn.outputs, 'Value'), 0.001), 0.999)
+        u = T.math('MINIMUM', T.math('MAXIMUM', _sock(wn.outputs, 'Value'), FINE_U), 1.0 - FINE_U)
         # the logistic quantile, scaled to unit spread
         return T.math('MULTIPLY', T.math('LOGARITHM', T.math('DIVIDE', u, T.math('SUBTRACT', 1.0, u)), math.e), 0.5513)
 
     rattr = T.node('ShaderNodeAttribute', (-1800, -400), attribute_name='tg_roughness')
     rough = _sock(rattr.outputs, 'Fac', 'Factor')
 
-    # The slope the engine works with is its triangles' (flat facets), smoothed a little here
+    # The slope the engine works with comes from its triangles (see _engine_gradient)
     geo = T.node('ShaderNodeNewGeometry', (-1800, -200))
     def obj_grad(normal_socket):
         vt = T.node('ShaderNodeVectorTransform', vector_type='NORMAL', convert_from='WORLD', convert_to='OBJECT')
@@ -278,6 +346,8 @@ def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, h
                 T.math('DIVIDE', T.math('MULTIPLY', ns.outputs[1], -1.0), nz_))
     sgx, sgy = obj_grad(geo.outputs['Normal'])                 # smooth surface
     tgx, tgy = obj_grad(_sock(geo.outputs, 'True Normal'))     # its triangles
+    if ENGINE_GRAD and not terrain.curved:
+        tgx, tgy = _engine_gradient(T, _height_image(name + ' heights', terrain), terrain, gx, gy)
     gxs = T.math('ADD', T.math('MULTIPLY', tgx, TRI), T.math('MULTIPLY', sgx, 1.0 - TRI))
     gys = T.math('ADD', T.math('MULTIPLY', tgy, TRI), T.math('MULTIPLY', sgy, 1.0 - TRI))
     s_smooth = T.math('SQRT', T.math('ADD', T.math('MULTIPLY', sgx, sgx), T.math('MULTIPLY', sgy, sgy)))
@@ -297,28 +367,32 @@ def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, h
         Lfin = T.math('MINIMUM', T.math('MAXIMUM', T.math('ADD', T.math('FLOOR', T.math('LOGARITHM', T.math('DIVIDE', 1.0, fp), 2.0)), 6.0), 4.0), 14.0)
     else:
         Lfin = T.val(10.0)
-    S = {}
+    S, E = {}, {}
     sx, sy = None, None
     for l in range(2, 15):
-        nn = T.node('ShaderNodeTexNoise')
-        nn.label = 'Bump octave %d' % l
-        nn.noise_dimensions = '2D'
-        if hasattr(nn, 'normalize'):
-            nn.normalize = True
-        v = T.node('ShaderNodeVectorMath', operation='MULTIPLY_ADD')
-        T.link(grid.outputs[0], v.inputs[0])
+        # the engine's octave is the gradient of one noise (finite differences here), so a
+        # cliff lit from the side shows thin light and dark lines that run down the face
         f = 2.0 ** (l - 4)
-        v.inputs[1].default_value = (f, f, f)
-        v.inputs[2].default_value = (l * 7.31, l * 3.17, 0.0)
-        T.link(v.outputs[0], nn.inputs['Vector'])
-        _sock(nn.inputs, 'Scale').default_value = 1.0
-        _sock(nn.inputs, 'Detail').default_value = 0.0
-        cs_ = T.node('ShaderNodeSeparateColor')
-        T.link(_sock(nn.outputs, 'Color'), cs_.inputs[0])
-        w = (0.2 if l == 2 else 0.6 if l == 3 else 1.0) / BUMP_NOISE_SD
+        vals = []
+        for dx, dy in ((0.0, 0.0), (BUMP_EPS, 0.0), (0.0, BUMP_EPS)):
+            nn = T.node('ShaderNodeTexNoise')
+            nn.label = 'Bump octave %d' % l
+            nn.noise_dimensions = '2D'
+            if hasattr(nn, 'normalize'):
+                nn.normalize = True
+            v = T.node('ShaderNodeVectorMath', operation='MULTIPLY_ADD')
+            T.link(grid.outputs[0], v.inputs[0])
+            v.inputs[1].default_value = (f, f, f)
+            v.inputs[2].default_value = (l * 7.31 + dx, l * 3.17 + dy, 0.0)
+            T.link(v.outputs[0], nn.inputs['Vector'])
+            _sock(nn.inputs, 'Scale').default_value = 1.0
+            _sock(nn.inputs, 'Detail').default_value = 0.0
+            vals.append(_sock(nn.outputs, 'Fac', 'Factor'))
+        w = (0.2 if l == 2 else 0.6 if l == 3 else 1.0) / (BUMP_GRAD_SD * BUMP_EPS)
         on = T.math('GREATER_THAN', T.math('ADD', Lfin, 0.5), float(l))     # octave drawn at all
-        ex = T.math('MULTIPLY', T.math('MULTIPLY', T.math('SUBTRACT', cs_.outputs[0], 0.5), w), on)
-        ey = T.math('MULTIPLY', T.math('MULTIPLY', T.math('SUBTRACT', cs_.outputs[1], 0.5), w), on)
+        ex = T.math('MULTIPLY', T.math('MULTIPLY', T.math('SUBTRACT', vals[1], vals[0]), w), on)
+        ey = T.math('MULTIPLY', T.math('MULTIPLY', T.math('SUBTRACT', vals[2], vals[0]), w), on)
+        E[l] = (ex, ey)
         sx = ex if sx is None else T.math('ADD', sx, ex)
         sy = ey if sy is None else T.math('ADD', sy, ey)
         S[l] = (sx, sy)
@@ -327,8 +401,22 @@ def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, h
         """the bump octaves' slope (unit amp, x and y) from level 2 to min(lev, L)"""
         return S[max(2, min(14, lev))]
 
+    def octave_sum_at(level):
+        """octave_sum for a level that varies from point to point (a socket)"""
+        bx, by = S[4]
+        for l in range(5, 15):
+            on = T.math('GREATER_THAN', T.math('ADD', level, 0.5), float(l))
+            bx = T.math('ADD', bx, T.math('MULTIPLY', E[l][0], on))
+            by = T.math('ADD', by, T.math('MULTIPLY', E[l][1], on))
+        return bx, by
+
+    def level_of(size):
+        """surface_shade's octave for a feature size: floor(log2(1.1 / size) + 0.01) + 4, in [4, L]"""
+        lv = T.math('ADD', T.math('FLOOR', T.math('ADD', T.math('LOGARITHM', T.math('DIVIDE', 1.1, T.math('MAXIMUM', size, 1e-6)), 2.0), 0.01)), 4.0)
+        return T.math('MINIMUM', T.math('MAXIMUM', lv, 4.0), Lfin)
+
     def bumped_slope(level, amp_sock):
-        bx, by = octave_sum(level)
+        bx, by = octave_sum(level) if isinstance(level, int) else octave_sum_at(level)
         k = T.math('MULTIPLY', amp_sock, BUMP_K)
         ax = T.math('ADD', cgx, T.math('MULTIPLY', bx, k))
         ay = T.math('ADD', cgy, T.math('MULTIPLY', by, k))
@@ -389,18 +477,37 @@ def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, h
         kk = (k / (1.0 + k)) / 0.5
         n = T.math('ADD', T.math('MULTIPLY', z, NOISE_SD * kk), 0.5 - (0.5 - NOISE_MEAN) * kk)
         layer_edge = edge / (8.0 * (1.0 + k))
-        th = T.val(L.coverage)
-        sl = slope
-        if L.slope and (L.slope[0] or L.slope[1]) and 0 <= L.parent < len(layers):
-            # tested with the parent's bumps in, down to the octave of this layer's smallest features
-            lev = max(4, int(math.floor(math.log2(1.1 / smallest) + 0.01)) + 4)
-            sl = bumped_slope(lev, amp_of(layers[L.parent]))
-        for lim, h in ((L.alt, alt), (L.slope, sl)):
-            d = limits(lim, h)
-            if d is not None:
-                th = T.math('SUBTRACT', th, d)
-        x = T.math('DIVIDE', T.math('SUBTRACT', th, n), max(layer_edge, 1e-4))
-        cov = T.math('DIVIDE', 1.0, T.math('ADD', 1.0, T.math('EXPONENT', T.math('MULTIPLY', T.math('MINIMUM', T.math('MAXIMUM', x, -60.0), 60.0), -1.0))))
+        sloped = L.slope and (L.slope[0] or L.slope[1]) and 0 <= L.parent < len(layers)
+
+        def coverage_at(level):
+            th = T.val(L.coverage)
+            sl = slope
+            if sloped:
+                # tested with the parent's bumps in, down to the given octave
+                sl = bumped_slope(level, amp_of(layers[L.parent]))
+            for lim, h in ((L.alt, alt), (L.slope, sl)):
+                d = limits(lim, h)
+                if d is not None:
+                    th = T.math('SUBTRACT', th, d)
+            x = T.math('DIVIDE', T.math('SUBTRACT', th, n), max(layer_edge, 1e-4))
+            return T.math('DIVIDE', 1.0, T.math('ADD', 1.0, T.math('EXPONENT', T.math('MULTIPLY', T.math('MINIMUM', T.math('MAXIMUM', x, -60.0), 60.0), -1.0))))
+
+        if sloped and fp is not None and TWO_PASS:
+            # surface_shade (0x10026370) tests a child twice.  First at the octave of its smallest
+            # features (or the footprint, if larger; 1 at most); layer_coverage then turns that
+            # coverage c into a size r = -0.25 ln(1 - c) * smallest (smallest itself once c is
+            # 0.98 or more), and the second test, the one used, is at r's octave: where the
+            # layer barely covers, r is tiny and the test takes in every bump octave down to
+            # the footprint, so the edges of snow and grass break up into specks.
+            s1 = T.math('MINIMUM', T.math('MAXIMUM', fp, smallest), 1.0)
+            c1 = coverage_at(level_of(s1))
+            r = T.math('MULTIPLY', T.math('LOGARITHM', T.math('MAXIMUM', T.math('SUBTRACT', 1.0, T.math('MINIMUM', c1, 1.0 - math.exp(-4.0))), 1e-9), math.e), -0.25 * smallest)
+            lev2 = level_of(r)
+            cov = coverage_at(lev2)
+        elif sloped:
+            cov = coverage_at(max(4, int(math.floor(math.log2(1.1 / smallest) + 0.01)) + 4))
+        else:
+            cov = coverage_at(4)
         pm = masks[L.parent] if 0 <= L.parent < len(masks) else None
         if pm is not None:
             cov = T.math('MULTIPLY', cov, pm)

@@ -46,6 +46,8 @@ scene.render.engine = 'CYCLES'
 scene.cycles.device = 'CPU'
 scene.cycles.samples = SAMPLES
 scene.cycles.use_denoising = False
+for k, v in json.loads(os.environ.get('TG_CYCLES', '{}')).items():
+    setattr(scene.cycles, k, v)
 scene.render.resolution_x, scene.render.resolution_y = W, H
 scene.render.filepath = os.path.abspath(out_png)
 scene.render.image_settings.file_format = 'PNG'
