@@ -51,22 +51,35 @@ The light was fitted to the engine's own renders (run headless through the WebAs
   350 grid units under `Standard`, `Clear` and `Dense_average.atm` (within about 10%).
 - **Exposure:** the engine's tone curve is close to sRGB applied to 1.4 × the light, so the scene's
   exposure is log2(1.4 × Terragen's exposure) with the Standard view transform.
+- **Sky light on surfaces:** the engine lights a face with the atmosphere's three sky colours:
+  one toward the sun, one from straight up and one away from it. Most of the blue comes from
+  above, so a cliff's shade is darker and greyer than flat ground's. Surfaces here see a sky built
+  to give each face that mix, scaled so flat ground gets what it did before.
 - **Surfaces:** layer coverage follows the engine's rule (a soft step of the layer's noise against
   coverage less its altitude and slope terms, with the layer's variation setting both), with the
   noise spread measured on the engine's snow over flat ground. Each layer is looked up once per
-  small cube about a pixel across, as the engine shades, with part of its noise changing cube to
-  cube, so edges break up into specks. Slopes include the fine detail the engine adds as it
-  renders (more on rough ground, none on a smooth plane) and the parent layer's bumps.
+  small cube about a pixel across, as the engine shades, with most of its noise changing cube to
+  cube, so snow and grass come in specks. Slopes are the triangles' own, plus the parent layer's
+  bumps down to the layer's smallest features.
+- **Rock grain:** the engine's bumps are octaves of noise from 4 grid units down to the pixel, read
+  at each cube's position on the ground, so cubes above one another on a cliff share them and
+  the grain runs down the face in streaks. They tilt the shading normal (at 0.45 of their slope
+  test strength, which scored best) over a smooth surface. Much of this follows the web
+  preview's shader, checked against the engine's renders.
 
-Scored with NVIDIA's FLIP (0 is identical) on four test views at 320 × 240 against the engine:
+Scored with NVIDIA's FLIP (0 is identical) at 320 × 240 against the engine:
 
-| View | Before | Now |
-|---|---|---|
-| Snowy islands, `Standard_average` | 0.511 | 0.374 |
-| Cliff face, `Standard_average` | 0.533 | 0.355 |
-| Sand and grass by water, `Clear_average` | 0.320 | 0.289 |
-| Desert from above, `Dense_average` | 0.547 | 0.331 |
-| Mean | 0.478 | 0.337 |
+| View | Start | Sun, sky, haze | Cliffs |
+|---|---|---|---|
+| Snowy islands, `Standard_average` | 0.511 | 0.374 | 0.365 |
+| Cliff face, `Standard_average` | 0.533 | 0.355 | 0.322 |
+| Sand and grass by water, `Clear_average` | 0.320 | 0.289 | 0.287 |
+| Desert from above, `Dense_average` | 0.547 | 0.331 | 0.326 |
+| Close cliff 1, `GrassAndSnow2` |  | 0.328 | 0.289 |
+| Close cliff 2, `GrassAndSnow2` |  | 0.277 | 0.256 |
+| Close cliff 3, `GrassAndSnow2` |  | 0.289 | 0.251 |
+| Close cliff 4, `GrassAndSand2`, `Clear_average` |  | 0.315 | 0.313 |
+| Mean of all eight |  | 0.320 | 0.301 |
 
 Not done or not checked:
 
@@ -81,7 +94,8 @@ Not done or not checked:
   checked against the engine.
 - The engine pushes grass off steep slopes sooner than its rules say (on tilted test planes half
   of it is gone by a slope of 1.7 where they say 1.9); Blender follows the rules, so cliffs show
-  more grass than the engine's. Water is greyer than the engine's, with smaller waves.
+  more grass than the engine's. Close to the camera the engine adds fractal detail to the terrain
+  as it renders; here the near triangles stay flat, so snow can cover a whole one. Water is greyer than the engine's, with smaller waves.
 
 ## Tests
 

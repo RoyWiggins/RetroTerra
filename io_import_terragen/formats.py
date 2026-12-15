@@ -291,6 +291,7 @@ def scene_settings(terrain=None, world=None, atmosphere=None):
     tgt = [_f(wl.get('TARX'), w / 2.0), _f(wl.get('TARY'), h / 2.0), _f(wl.get('TARZ'), 0.0)]
     sun = A.get('SUN ', {})
     ghaz = A.get('GHAZ', {})
+    bgli = A.get('BGLI', {})
     wat = W.get('WATR', {})
     s = {
         'has_camera': 'CAMX' in wl,
@@ -306,6 +307,12 @@ def scene_settings(terrain=None, world=None, atmosphere=None):
         'sun_diameter': _f(sun.get('DIAM'), 1.0),
         'sun_strength': _f(sun.get('STRE'), 1.5),
         'sun_colour': _colour(sun.get('LIGC'), (253 / 256, 246 / 256, 215 / 256)),
+        # the engine's sky light on a face (light_setup, 0x1002af00): BRSC times, per channel,
+        # toward (1 + d) / 2 + up (1 + n.z) / 2 + away (1 - d) / 2, d = n . sun
+        'sky_light_toward': _colour(sun.get('DIFC'), (88 / 256, 96 / 256, 104 / 256)),
+        'sky_light_up': _colour(bgli.get('UPSC'), (32 / 256, 48 / 256, 112 / 256)),
+        'sky_light_away': _colour(bgli.get('SDSC'), (32 / 256, 32 / 256, 32 / 256)),
+        'sky_light_scale': _f(bgli.get('BRSC'), 0.49),
         'haze_colour': _colour(ghaz.get('HCOL'), (0.5, 0.5, 0.5)),
         'sky_colour': _colour(ghaz.get('BCOL'), (32 / 256, 80 / 256, 1.0)),
         'haze_density': _f(ghaz.get('HVAL'), 0.2),

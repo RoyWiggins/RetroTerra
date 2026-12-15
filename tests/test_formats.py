@@ -88,6 +88,14 @@ class ChunkTests(unittest.TestCase):
         self.assertAlmostEqual(s['sky_half_height'], 64.0)
         self.assertAlmostEqual(s['haze_density'], 0.2, places=5)
 
+    def test_sky_light_colours(self):
+        # the engine's sky light on surfaces: toward the sun (SUN DIFC), up (BGLI UPSC), away (SDSC)
+        s = formats.scene_settings(atmosphere=formats.read_chunks(os.path.join(DIST, 'Clear_average.atm')))
+        self.assertEqual(s['sky_light_toward'], (48 / 256, 64 / 256, 96 / 256))
+        self.assertEqual(s['sky_light_up'], (16 / 256, 32 / 256, 80 / 256))
+        self.assertEqual(s['sky_light_away'], (32 / 256, 32 / 256, 32 / 256))
+        self.assertAlmostEqual(s['sky_light_scale'], 0.49, places=5)
+
 
 class SurfaceTests(unittest.TestCase):
     def test_shipped_surfaces(self):

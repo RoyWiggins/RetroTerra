@@ -34,16 +34,9 @@ NOISE_MEAN, NOISE_SD = 0.2, 0.17
 # Standard deviation of Blender's normalised fBm noise output, measured on renders of the noise
 # over a plane (Blender 5.3); used to turn it into N ~ Normal(NOISE_MEAN, NOISE_SD).
 FBM_SD = 0.06           # 3D noise on a plane, roughness 0.7071, detail 6 to 11
-BUMP_SD = 0.072         # 3D, roughness 0.5, detail 8
-TILT_SD = (0.075, 0.081)  # colour output, red and green, detail 4
-MICRO_NOISE_SD = (0.094, 0.102)  # colour output, detail 1
-# The engine adds fractal detail to the terrain as it renders, so slopes vary on the scale of a
-# grid cell or two (gpu3d.js MICRO): about 0.36 per axis, which leaves gaps in snow and grass.
-MICRO_SLOPE = 0.36
-# Height of the bump noise, in grid units per unit of the layers' bump amount (set by eye).
-BUMP_HEIGHT = 0.05
 # The engine tests a layer's slope limits against the slope with its parent's bumps in, down to
-# the layer's smallest features (gpu3d.js): about 0.42 per axis per octave of bump amount.
+# the layer's smallest features (gpu3d.js): about 0.42 per axis per octave of bump amount.  The
+# same bumps, all octaves the pixel resolves, tilt the shading normal.
 BUMP_K = 0.42
 
 
@@ -76,9 +69,12 @@ HAZE_LIGHT_K = (1.08, 1.14, 1.26)   # the engine's flat white ground over ground
 ATM_DIM = (0.2, 1.45)               # per airmass, times (HVAL - 0.2) and (BVAL * BCOL - Standard's)
 SKY_STD = (0.125, 0.3125, 1.0)      # Standard_average's blue sky colour
 CELL_PIXELS = 1.0                   # the engine's shading cubes, in pixels across (power-of-two sizes)
-MICRO_ROUGH = 0.3                   # roughness at which the fine detail has its typical size
-MICRO_MAX = 2.5
-FINE_W = 0.5                        # share of the coverage noise's spread that changes cube to cube
+TRI = 1.0                           # slopes for the layers' tests: 1 from the triangles, as the engine's, 0 smooth
+BUMP_NOISE_SD = 0.16                # Blender's 2D noise, one octave, colour channel
+BUMP_SLOPE = 0.0                    # fine bumps' growth with slope (gpu3d.js 0.15; 0 scored best here)
+SHADE_TRI = 0.0                     # the same for the shading normal (smooth scored better)
+BUMP_SHADE = 0.45                   # the bumps' tilt of the shading normal, times the slope test's (FLIP)
+FINE_W = 0.9                        # share of the coverage noise's spread that changes cube to cube
 SUN_K = 0.97                        # flat white ground in full sun, fitted at 15, 30 and 60 degrees
 SKY_AMBIENT = 1.0                   # extra light the sky gives surfaces over what the camera sees
 
@@ -238,6 +234,7 @@ def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, h
     # powers of two), each one colour, and its layers' noise goes on down to that size: so the
     # layers are looked up at the centre of the cube holding the point, with a per-cube term.
     cell = grid3.outputs[0]
+    fp = None
     if pixel_angle:
         camd = T.node('ShaderNodeCameraData', (-1800, 500))
         fp = T.math('MULTIPLY', _sock(camd.outputs, 'View Distance'), pixel_angle * CELL_PIXELS / scale)
@@ -266,53 +263,76 @@ def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, h
         # the logistic quantile, scaled to unit spread
         return T.math('MULTIPLY', T.math('LOGARITHM', T.math('DIVIDE', u, T.math('SUBTRACT', 1.0, u)), math.e), 0.5513)
 
-    geo = T.node('ShaderNodeNewGeometry', (-1800, -200))
-    vt = T.node('ShaderNodeVectorTransform', (-1600, -200), vector_type='NORMAL',
-                convert_from='WORLD', convert_to='OBJECT')
-    T.link(geo.outputs['Normal'], vt.inputs[0])
-    nsep = T.node('ShaderNodeSeparateXYZ', (-1400, -200))
-    T.link(vt.outputs[0], nsep.inputs[0])
-    nz = T.math('MAXIMUM', nsep.outputs[2], 0.01)
-    slope = T.math('DIVIDE', T.math('SQRT', T.math('MAXIMUM', T.math('SUBTRACT', 1.0, T.math('MULTIPLY', nz, nz)), 0.0)), nz)
-    # the ground's gradient (object space), and a random tilt standing in for the engine's bumps
-    gxs = T.math('DIVIDE', T.math('MULTIPLY', nsep.outputs[0], -1.0), nz)
-    gys = T.math('DIVIDE', T.math('MULTIPLY', nsep.outputs[1], -1.0), nz)
-    tilt = T.node('ShaderNodeTexNoise', (-1400, -500))
-    tilt.label = 'Bump tilt'
-    if hasattr(tilt, 'normalize'):
-        tilt.normalize = True
-    T.link(grid3.outputs[0], tilt.inputs['Vector'])
-    _sock(tilt.inputs, 'Scale').default_value = 1.0
-    _sock(tilt.inputs, 'Detail').default_value = 4.0
-    _sock(tilt.inputs, 'Roughness').default_value = 0.5
-    tsep = T.node('ShaderNodeSeparateColor', (-1200, -500))
-    T.link(_sock(tilt.outputs, 'Color'), tsep.inputs[0])
-    tx = T.math('DIVIDE', T.math('SUBTRACT', tsep.outputs[0], 0.5), TILT_SD[0])
-    ty = T.math('DIVIDE', T.math('SUBTRACT', tsep.outputs[1], 0.5), TILT_SD[1])
-
     rattr = T.node('ShaderNodeAttribute', (-1800, -400), attribute_name='tg_roughness')
     rough = _sock(rattr.outputs, 'Fac', 'Factor')
-    # the engine's fine detail grows with the ground's roughness (a smooth plane gets none)
-    mscale = T.math('MINIMUM', T.math('DIVIDE', rough, MICRO_ROUGH), MICRO_MAX)
-    micro = T.node('ShaderNodeTexNoise', (-1400, -700))
-    micro.label = 'Fine terrain detail'
-    if hasattr(micro, 'normalize'):
-        micro.normalize = True
-    T.link(grid3.outputs[0], micro.inputs['Vector'])
-    _sock(micro.inputs, 'Scale').default_value = 0.7
-    _sock(micro.inputs, 'Detail').default_value = 1.0
-    _sock(micro.inputs, 'Roughness').default_value = 0.5
-    msep = T.node('ShaderNodeSeparateColor', (-1200, -700))
-    T.link(_sock(micro.outputs, 'Color'), msep.inputs[0])
-    gxs = T.math('ADD', gxs, T.math('MULTIPLY', T.math('MULTIPLY', T.math('SUBTRACT', msep.outputs[0], 0.5), MICRO_SLOPE / MICRO_NOISE_SD[0]), mscale))
-    gys = T.math('ADD', gys, T.math('MULTIPLY', T.math('MULTIPLY', T.math('SUBTRACT', msep.outputs[1], 0.5), MICRO_SLOPE / MICRO_NOISE_SD[1]), mscale))
-    slope = T.math('SQRT', T.math('ADD', T.math('MULTIPLY', gxs, gxs), T.math('MULTIPLY', gys, gys)))
 
-    def bumped_slope(sigma):
-        ax = T.math('ADD', gxs, T.math('MULTIPLY', tx, sigma))
-        ay = T.math('ADD', gys, T.math('MULTIPLY', ty, sigma))
+    # The slope the engine works with is its triangles' (flat facets), smoothed a little here
+    geo = T.node('ShaderNodeNewGeometry', (-1800, -200))
+    def obj_grad(normal_socket):
+        vt = T.node('ShaderNodeVectorTransform', vector_type='NORMAL', convert_from='WORLD', convert_to='OBJECT')
+        T.link(normal_socket, vt.inputs[0])
+        ns = T.node('ShaderNodeSeparateXYZ')
+        T.link(vt.outputs[0], ns.inputs[0])
+        nz_ = T.math('MAXIMUM', ns.outputs[2], 0.01)
+        return (T.math('DIVIDE', T.math('MULTIPLY', ns.outputs[0], -1.0), nz_),
+                T.math('DIVIDE', T.math('MULTIPLY', ns.outputs[1], -1.0), nz_))
+    sgx, sgy = obj_grad(geo.outputs['Normal'])                 # smooth surface
+    tgx, tgy = obj_grad(_sock(geo.outputs, 'True Normal'))     # its triangles
+    gxs = T.math('ADD', T.math('MULTIPLY', tgx, TRI), T.math('MULTIPLY', sgx, 1.0 - TRI))
+    gys = T.math('ADD', T.math('MULTIPLY', tgy, TRI), T.math('MULTIPLY', sgy, 1.0 - TRI))
+    s_smooth = T.math('SQRT', T.math('ADD', T.math('MULTIPLY', sgx, sgx), T.math('MULTIPLY', sgy, sgy)))
+
+    # (The engine also adds fractal detail to the terrain as it renders, which leaves small gaps
+    # in snow and grass; drawing it here as noise in the slope scored worse against its renders.)
+    cgx, cgy = gxs, gys
+    slope = T.math('SQRT', T.math('ADD', T.math('MULTIPLY', cgx, cgx), T.math('MULTIPLY', cgy, cgy)))
+
+    # The engine's bumps (0x10025d70): octaves l = 2 .. L of noise slope at 2^(l-4) cycles per
+    # grid unit, each about BUMP_K * amp per axis (levels 2 and 3 at 0.2 and 0.6 of it), down to
+    # L = max(4, floor(log2(1 / footprint)) + 6).  Each is read at the centre of the shading cube,
+    # in x and y only: finer than the cube they change from cube to cube, and on a steep face
+    # the cubes above one another read almost the same spot, so the grain runs down the face in
+    # streaks.  Partial sums S[l] are kept so each slope test can stop at its own octave.
+    if fp is not None:
+        Lfin = T.math('MINIMUM', T.math('MAXIMUM', T.math('ADD', T.math('FLOOR', T.math('LOGARITHM', T.math('DIVIDE', 1.0, fp), 2.0)), 6.0), 4.0), 14.0)
+    else:
+        Lfin = T.val(10.0)
+    S = {}
+    sx, sy = None, None
+    for l in range(2, 15):
+        nn = T.node('ShaderNodeTexNoise')
+        nn.label = 'Bump octave %d' % l
+        nn.noise_dimensions = '2D'
+        if hasattr(nn, 'normalize'):
+            nn.normalize = True
+        v = T.node('ShaderNodeVectorMath', operation='MULTIPLY_ADD')
+        T.link(grid.outputs[0], v.inputs[0])
+        f = 2.0 ** (l - 4)
+        v.inputs[1].default_value = (f, f, f)
+        v.inputs[2].default_value = (l * 7.31, l * 3.17, 0.0)
+        T.link(v.outputs[0], nn.inputs['Vector'])
+        _sock(nn.inputs, 'Scale').default_value = 1.0
+        _sock(nn.inputs, 'Detail').default_value = 0.0
+        cs_ = T.node('ShaderNodeSeparateColor')
+        T.link(_sock(nn.outputs, 'Color'), cs_.inputs[0])
+        w = (0.2 if l == 2 else 0.6 if l == 3 else 1.0) / BUMP_NOISE_SD
+        on = T.math('GREATER_THAN', T.math('ADD', Lfin, 0.5), float(l))     # octave drawn at all
+        ex = T.math('MULTIPLY', T.math('MULTIPLY', T.math('SUBTRACT', cs_.outputs[0], 0.5), w), on)
+        ey = T.math('MULTIPLY', T.math('MULTIPLY', T.math('SUBTRACT', cs_.outputs[1], 0.5), w), on)
+        sx = ex if sx is None else T.math('ADD', sx, ex)
+        sy = ey if sy is None else T.math('ADD', sy, ey)
+        S[l] = (sx, sy)
+
+    def octave_sum(lev):
+        """the bump octaves' slope (unit amp, x and y) from level 2 to min(lev, L)"""
+        return S[max(2, min(14, lev))]
+
+    def bumped_slope(level, amp_sock):
+        bx, by = octave_sum(level)
+        k = T.math('MULTIPLY', amp_sock, BUMP_K)
+        ax = T.math('ADD', cgx, T.math('MULTIPLY', bx, k))
+        ay = T.math('ADD', cgy, T.math('MULTIPLY', by, k))
         return T.math('SQRT', T.math('ADD', T.math('MULTIPLY', ax, ax), T.math('MULTIPLY', ay, ay)))
-
 
     def limits(lim, h):
         """sum of exp(-t) over a layer's enabled limits, or None when it has none."""
@@ -372,8 +392,9 @@ def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, h
         th = T.val(L.coverage)
         sl = slope
         if L.slope and (L.slope[0] or L.slope[1]) and 0 <= L.parent < len(layers):
-            octaves = max(1, min(11, int(math.floor(math.log2(1.1 / smallest) + 0.01)) + 1))
-            sl = bumped_slope(T.math('MULTIPLY', amp_of(layers[L.parent]), BUMP_K * math.sqrt(octaves + 0.4)))
+            # tested with the parent's bumps in, down to the octave of this layer's smallest features
+            lev = max(4, int(math.floor(math.log2(1.1 / smallest) + 0.01)) + 4)
+            sl = bumped_slope(lev, amp_of(layers[L.parent]))
         for lim, h in ((L.alt, alt), (L.slope, sl)):
             d = limits(lim, h)
             if d is not None:
@@ -391,25 +412,25 @@ def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, h
     else:
         T.link(colour, _sock(bsdf.inputs, 'Base Color'))
 
-    # bumps: fractal noise from about 4 grid units down, as deep as the engine's octaves go
-    bn = T.node('ShaderNodeTexNoise', (600, -400))
-    bn.label = 'Bumps'
-    if hasattr(bn, 'noise_type'):
-        bn.noise_type = 'FBM'
-    if hasattr(bn, 'normalize'):
-        bn.normalize = True
-    bn.noise_dimensions = '3D'
-    T.link(grid3.outputs[0], bn.inputs['Vector'])
-    _sock(bn.inputs, 'Scale').default_value = 0.25
-    _sock(bn.inputs, 'Detail').default_value = 8.0
-    _sock(bn.inputs, 'Roughness').default_value = 0.5
-    _sock(bn.inputs, 'Lacunarity').default_value = 2.0
-    hgt = T.math('MULTIPLY', T.math('SUBTRACT', _sock(bn.outputs, 'Fac', 'Factor'), 0.5), amp)
-    bump = T.node('ShaderNodeBump', (1200, -300))
-    _sock(bump.inputs, 'Strength').default_value = 1.0
-    _sock(bump.inputs, 'Distance').default_value = BUMP_HEIGHT * scale * bump_strength / BUMP_SD
-    T.link(hgt, _sock(bump.inputs, 'Height'))
-    T.link(bump.outputs[0], _sock(bsdf.inputs, 'Normal'))
+    # The shading normal: the triangles' slope plus the bumps, all octaves to L; the fine ones
+    # (from level 6) grow with the slope they sit on, so cliffs keep their grain
+    k = T.math('MULTIPLY', amp, BUMP_K * BUMP_SHADE * bump_strength)
+    bx, by = S[14]
+    fx = T.math('SUBTRACT', bx, S[5][0])
+    fy = T.math('SUBTRACT', by, S[5][1])
+    kf = T.math('MULTIPLY', k, T.math('MULTIPLY', s_smooth, BUMP_SLOPE))
+    shx = T.math('ADD', T.math('MULTIPLY', tgx, SHADE_TRI), T.math('MULTIPLY', sgx, 1.0 - SHADE_TRI))
+    shy = T.math('ADD', T.math('MULTIPLY', tgy, SHADE_TRI), T.math('MULTIPLY', sgy, 1.0 - SHADE_TRI))
+    mx = T.math('ADD', shx, T.math('ADD', T.math('MULTIPLY', bx, k), T.math('MULTIPLY', fx, kf)))
+    my = T.math('ADD', shy, T.math('ADD', T.math('MULTIPLY', by, k), T.math('MULTIPLY', fy, kf)))
+    nv = T.node('ShaderNodeCombineXYZ')
+    T.link(T.math('MULTIPLY', mx, -1.0), nv.inputs[0]); T.link(T.math('MULTIPLY', my, -1.0), nv.inputs[1])
+    nv.inputs[2].default_value = 1.0
+    nrm = T.node('ShaderNodeVectorMath', operation='NORMALIZE')
+    T.link(nv.outputs[0], nrm.inputs[0])
+    tw = T.node('ShaderNodeVectorTransform', vector_type='NORMAL', convert_from='OBJECT', convert_to='WORLD')
+    T.link(nrm.outputs[0], tw.inputs[0])
+    T.link(tw.outputs[0], _sock(bsdf.inputs, 'Normal'))
     m['terragen_layers'] = [L.name for L in layers]
     return m
 
@@ -624,14 +645,54 @@ def build_world(name, s, style='TERRAGEN', sun_obj=None, strength=1.0):
         c = T.math('ADD', c, T.math('MULTIPLY', glow, gscale * s['sun_colour'][i]))
         c = T.math('ADD', T.math('MULTIPLY', c, T.math('SUBTRACT', 1.0, below)), T.math('MULTIPLY', below, ground[i]))
         T.link(c, comb.inputs[axis])
-    # the light the sky gives surfaces: SKY_AMBIENT times what the camera sees, dimmed in dense air
+    # The light the sky gives surfaces.  The engine's (light_setup, 0x1002af00) is per channel
+    # toward (1 + d) / 2 + up (1 + n.z) / 2 + away (1 - d) / 2 on a face with normal n, d = n . sun:
+    # most of the blue comes from straight up, so a cliff gets far less of it than flat ground and
+    # its shade is darker and greyer.  A sky whose brightness is a + b (dir . sun) + c dir.z gives
+    # a face just that (a + 2/3 (b d + c n.z), over pi), so the surfaces see such a sky, scaled to
+    # give flat ground what SKY_AMBIENT times the visible sky would, dimmed in dense air.
     lp = T.node('ShaderNodeLightPath', (200, 300))
-    vm = T.node('ShaderNodeVectorMath', (400, -200), operation='MULTIPLY')
+    flat = sky_flat_light(s, zen, hor, sd)
+    dim = atmosphere_dim(s)
+    to, upc, aw = s['sky_light_toward'], s['sky_light_up'], s['sky_light_away']
+    sz = max(math.sin(math.radians(s['sun_alt'])), 0.0)
+    amb = T.node('ShaderNodeCombineXYZ', (400, -200))
+    for i, axis in enumerate('XYZ'):
+        eng = to[i] * (1 + sz) / 2 + upc[i] + aw[i] * (1 - sz) / 2
+        k = SKY_AMBIENT * dim[i] * flat[i] / max(eng, 1e-6)
+        a, b, c = k * (to[i] + upc[i] + aw[i]) / 2, k * 0.75 * (to[i] - aw[i]), k * 0.75 * upc[i]
+        v = T.math('ADD', T.math('ADD', T.math('MULTIPLY', _sock(dot.outputs, 'Value'), b), T.math('MULTIPLY', z, c)), a)
+        T.link(T.math('MAXIMUM', v, 0.0), amb.inputs[axis])
+    # reflections (water) see the sky itself, dimmed as the rest of the sky's light
+    vm = T.node('ShaderNodeVectorMath', (400, -400), operation='MULTIPLY')
     T.link(comb.outputs[0], vm.inputs[0])
-    vm.inputs[1].default_value = tuple(SKY_AMBIENT * k for k in atmosphere_dim(s))
-    T.link(T.mix_rgb(lp.outputs['Is Camera Ray'], vm.outputs[0], comb.outputs[0]), bg.inputs['Color'])
+    vm.inputs[1].default_value = tuple(SKY_AMBIENT * k for k in dim)
+    seen = T.mix_rgb(lp.outputs['Is Camera Ray'], vm.outputs[0], comb.outputs[0])
+    T.link(T.mix_rgb(lp.outputs['Is Diffuse Ray'], seen, amb.outputs[0]), bg.inputs['Color'])
     bg.inputs['Strength'].default_value = strength
     return world
+
+
+def sky_flat_light(s, zen, hor, sd):
+    """The light flat ground gets from the sky as the camera sees it (over pi), per channel."""
+    out = [0.0, 0.0, 0.0]
+    ne, na = 45, 72
+    for i in range(ne):
+        el = (i + 0.5) / ne * math.pi / 2
+        ce, se = math.cos(el), math.sin(el)
+        w = ce * se * (math.pi / 2 / ne) * (2 * math.pi / na) / math.pi
+        for j in range(na):
+            az = (j + 0.5) / na * 2 * math.pi
+            d = (ce * math.cos(az), ce * math.sin(az), se)
+            cosang = max(-1.0, min(1.0, d[0] * sd[0] + d[1] * sd[1] + d[2] * sd[2]))
+            theta = math.degrees(math.acos(cosang))
+            eld = math.degrees(el)
+            glow = 0.0 if s['sun_alt'] < -4.6 else math.exp(-math.sqrt(theta / SKY_GLOW_WIDTH)) * math.exp(-eld / SKY_GLOW_FALLOFF)
+            for c in range(3):
+                t = math.exp(-eld / SKY_DECAY[c])
+                L = zen[c] + t * (hor[c] - zen[c]) + glow * SKY_GLOW * s['sun_strength'] / 1.5 * s['sun_colour'][c]
+                out[c] += L * w
+    return out
 
 
 def sky_colours(s):
