@@ -75,6 +75,20 @@ class ChunkTests(unittest.TestCase):
             self.assertIn('SUN ', d['ATLI'], f)
 
 
+    def test_world_atmosphere_wins_over_atm(self):
+        # a world file holds the scene's atmosphere as saved: its sun wins over the .atm's
+        atm = formats.read_chunks(os.path.join(DIST, 'Standard_average.atm'))
+        sun = chunk('HEAD', struct.pack('<f', 77.0)) + chunk('ALT ', struct.pack('<f', 12.0))
+        world = formats.read_chunks(b'TERRAGENWORLD2  ' + chunk('ATLI', chunk('SUN ', sun)))
+        s = formats.scene_settings(world=world, atmosphere=atm)
+        self.assertAlmostEqual(s['sun_heading'], 77.0)
+        self.assertAlmostEqual(s['sun_alt'], 12.0)
+        # what the world leaves out comes from the .atm
+        self.assertAlmostEqual(s['haze_half_height'], 45.2548, places=3)
+        self.assertAlmostEqual(s['sky_half_height'], 64.0)
+        self.assertAlmostEqual(s['haze_density'], 0.2, places=5)
+
+
 class SurfaceTests(unittest.TestCase):
     def test_shipped_surfaces(self):
         files = sorted(glob.glob(os.path.join(DIST, '*.srf')))

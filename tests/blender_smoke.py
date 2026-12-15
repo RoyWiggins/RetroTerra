@@ -23,7 +23,9 @@ addon_utils.enable('cycles', default_set=True)
 import io_import_terragen  # noqa: E402
 io_import_terragen.register()
 
-res = bpy.ops.import_scene.terragen(filepath=os.path.abspath(scene_file))
+# extra import options as JSON, e.g. TG_OPTS='{"haze": false}'
+import json  # noqa: E402
+res = bpy.ops.import_scene.terragen(filepath=os.path.abspath(scene_file), **json.loads(os.environ.get('TG_OPTS', '{}')))
 print('import:', res)
 scene = bpy.context.scene
 for ob in scene.collection.children[0].objects:

@@ -64,8 +64,8 @@ class IMPORT_SCENE_OT_terragen(bpy.types.Operator, ImportHelper):
                       description='Use every Nth grid point (1: every point)')
     smooth: BoolProperty(name='Smooth shading', default=True)
     material: BoolProperty(name='Surface material', default=True)
-    edge: FloatProperty(name='Layer edge softness', default=0.02, min=0.001, max=0.5,
-                        description='How soft the edges between surface layers are')
+    edge: FloatProperty(name='Layer edge softness', default=1.0, min=0.05, max=10.0,
+                        description="How soft the edges between surface layers are, times the engine's")
     bump_strength: FloatProperty(name='Bump strength', default=1.0, min=0.0, max=10.0)
     haze: BoolProperty(name='Distance haze', default=True,
                        description='Fade distant land and water to the haze colour (Terragen sky only)')

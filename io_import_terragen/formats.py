@@ -267,6 +267,14 @@ def _f(v, default):
     return default
 
 
+def _merge(base, over):
+    """Group dicts merged key by key, over's values winning."""
+    out = dict(base)
+    for k, v in over.items():
+        out[k] = _merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+
+
 def scene_settings(terrain=None, world=None, atmosphere=None):
     """What the importer needs from a world (.tgw) and an atmosphere (.atm), with Terragen's own
     defaults (terragen_port/host/driver.c, Standard_average.atm) for anything missing.
@@ -275,8 +283,9 @@ def scene_settings(terrain=None, world=None, atmosphere=None):
     w, h = (terrain.w, terrain.h) if terrain else (257, 257)
     scale = terrain.scale if terrain else 30.0
     W = world or {}
-    # the atmosphere's groups: an .atm file has them under ATLI, and so does a world file
-    A = _get(atmosphere or {}, 'ATLI') or _get(W, 'ATLI') or {}
+    # the atmosphere's groups: an .atm file has them under ATLI, and so does a world file, which
+    # holds the scene as it was saved; its values win, the .atm fills in what it leaves out
+    A = _merge(_get(atmosphere or {}, 'ATLI') or {}, _get(W, 'ATLI') or {})
     wl = W.get('WLDG', {})
     cam = [_f(wl.get('CAMX'), w / 2.0), _f(wl.get('CAMY'), 0.0), _f(wl.get('CAMZ'), 1.0)]
     tgt = [_f(wl.get('TARX'), w / 2.0), _f(wl.get('TARY'), h / 2.0), _f(wl.get('TARZ'), 0.0)]
@@ -301,6 +310,9 @@ def scene_settings(terrain=None, world=None, atmosphere=None):
         'sky_colour': _colour(ghaz.get('BCOL'), (32 / 256, 80 / 256, 1.0)),
         'haze_density': _f(ghaz.get('HVAL'), 0.2),
         'sky_density': _f(ghaz.get('BVAL'), 0.2),
+        # heights (grid units) over which the haze and the blue sky thin to half
+        'haze_half_height': _f(ghaz.get('HHH '), 45.25),
+        'sky_half_height': _f(ghaz.get('BHH '), 64.0),
         'has_water': 'LEVL' in wat,
         # Terragen's default water level is -10 grid units; LEVL is in grid units too
         'water_level': _f(wat.get('LEVL'), -10.0) * scale,

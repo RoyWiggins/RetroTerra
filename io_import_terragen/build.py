@@ -57,13 +57,30 @@ def _sock(sockets, *names):
 
 
 # fitted to the engine's renders (Standard_average.atm, sun at 30 degrees); see README
-SUN_TAU = (0.039, 0.06, 0.12)       # sun extinction per extra airmass, r g b
+SUN_TAU = (0.039, 0.06, 0.08)       # sun extinction per extra airmass, r g b
 SKY_DECAY = (8.5, 10.0, 16.0)       # degrees over which the horizon colour fades to the zenith's
 SKY_GLOW = 3.8                      # glow round the sun, times the sun colour
 SKY_GLOW_WIDTH = 3.0                # degrees: glow = exp(-sqrt(angle / width)) * ...
 SKY_GLOW_FALLOFF = 40.0             # ... * exp(-elevation / falloff)
-HAZE_DISTANCE = 53.0               # grid units of haze at density 1 (by eye)
-SKY_AMBIENT = 1.3                   # extra light the sky gives surfaces over what the camera sees
+# Aerial haze, fitted to the engine's renders of black and grey flat ground seen from 30 grid
+# units up, 25 to 350 away (Standard, Clear and Dense_average.atm; within about 10%).  Two parts,
+# haze (HCOL, HVAL, half-height HHH) and blue sky (BCOL, BVAL, BHH), each with a density that
+# halves every half-height (grid units) above sea level.  Per grid unit of path at density 1:
+HAZE_SCATTER = (3.33e-3, 7.82e-3)   # light added, times the colour and the flat white ground's light
+HAZE_EXTINCT = (0.93e-3, 1.0e-2)    # light taken away (haze grey; blue sky times its colour)
+HAZE_LIGHT_K = (1.08, 1.14, 1.26)   # the engine's flat white ground over ground_light()'s
+# (Rays that skim within a grid unit or so of the ground get much less haze in the engine; this
+# model leaves that out, as views mostly look down on the land.)
+# The engine's light on the ground dims and reddens in denser air: flat grey ground under
+# Dense_average is (0.89, 0.81, 0.69) times its light under Standard_average at sun 30
+ATM_DIM = (0.2, 1.45)               # per airmass, times (HVAL - 0.2) and (BVAL * BCOL - Standard's)
+SKY_STD = (0.125, 0.3125, 1.0)      # Standard_average's blue sky colour
+CELL_PIXELS = 1.0                   # the engine's shading cubes, in pixels across (power-of-two sizes)
+MICRO_ROUGH = 0.3                   # roughness at which the fine detail has its typical size
+MICRO_MAX = 2.5
+FINE_W = 0.5                        # share of the coverage noise's spread that changes cube to cube
+SUN_K = 0.97                        # flat white ground in full sun, fitted at 15, 30 and 60 degrees
+SKY_AMBIENT = 1.0                   # extra light the sky gives surfaces over what the camera sees
 
 class _Tree:
     """Small helper for building node trees from code."""
@@ -191,7 +208,7 @@ def default_layers():
     return [L]
 
 
-def build_surface_material(name, layers, terrain, edge=0.02, bump_strength=1.0, haze=None):
+def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, haze=None, pixel_angle=None):
     """The terrain's material from its surface layers (see the module's notes)."""
     m = _new_material(name)
     T = _Tree(m.node_tree)
@@ -217,6 +234,38 @@ def build_surface_material(name, layers, terrain, edge=0.02, bump_strength=1.0, 
     grid3 = T.node('ShaderNodeCombineXYZ', (-1400, 0))
     T.link(gx, grid3.inputs[0]); T.link(gy, grid3.inputs[1]); T.link(alt, grid3.inputs[2])
 
+    # The engine shades the ground in small world-aligned cubes about a pixel across (sized by
+    # powers of two), each one colour, and its layers' noise goes on down to that size: so the
+    # layers are looked up at the centre of the cube holding the point, with a per-cube term.
+    cell = grid3.outputs[0]
+    if pixel_angle:
+        camd = T.node('ShaderNodeCameraData', (-1800, 500))
+        fp = T.math('MULTIPLY', _sock(camd.outputs, 'View Distance'), pixel_angle * CELL_PIXELS / scale)
+        cs = T.math('POWER', 2.0, T.math('FLOOR', T.math('LOGARITHM', T.math('MAXIMUM', fp, 1e-3), 2.0)))
+        v1 = T.node('ShaderNodeVectorMath', (-1200, 500), operation='SCALE')
+        T.link(grid3.outputs[0], v1.inputs[0]); T.link(T.math('DIVIDE', 1.0, cs), _sock(v1.inputs, 'Scale'))
+        v2 = T.node('ShaderNodeVectorMath', (-1000, 500), operation='FLOOR')
+        T.link(v1.outputs[0], v2.inputs[0])
+        v3 = T.node('ShaderNodeVectorMath', (-800, 500), operation='ADD')
+        T.link(v2.outputs[0], v3.inputs[0]); v3.inputs[1].default_value = (0.5, 0.5, 0.5)
+        v4 = T.node('ShaderNodeVectorMath', (-600, 500), operation='SCALE')
+        T.link(v3.outputs[0], v4.inputs[0]); T.link(cs, _sock(v4.inputs, 'Scale'))
+        cell = v4.outputs[0]
+        csep = T.node('ShaderNodeSeparateXYZ', (-400, 500))
+        T.link(cell, csep.inputs[0])
+        grid = T.node('ShaderNodeCombineXYZ', (-200, 500))
+        T.link(csep.outputs[0], grid.inputs[0]); T.link(csep.outputs[1], grid.inputs[1])
+
+    def fine_noise(seed):
+        """Normal(0, 1) noise, one value per cube."""
+        wn = T.node('ShaderNodeTexWhiteNoise')
+        wn.noise_dimensions = '4D'
+        T.link(cell, wn.inputs['Vector'])
+        _sock(wn.inputs, 'W').default_value = seed * 7.31 + 0.17
+        u = T.math('MINIMUM', T.math('MAXIMUM', _sock(wn.outputs, 'Value'), 0.001), 0.999)
+        # the logistic quantile, scaled to unit spread
+        return T.math('MULTIPLY', T.math('LOGARITHM', T.math('DIVIDE', u, T.math('SUBTRACT', 1.0, u)), math.e), 0.5513)
+
     geo = T.node('ShaderNodeNewGeometry', (-1800, -200))
     vt = T.node('ShaderNodeVectorTransform', (-1600, -200), vector_type='NORMAL',
                 convert_from='WORLD', convert_to='OBJECT')
@@ -241,6 +290,10 @@ def build_surface_material(name, layers, terrain, edge=0.02, bump_strength=1.0, 
     tx = T.math('DIVIDE', T.math('SUBTRACT', tsep.outputs[0], 0.5), TILT_SD[0])
     ty = T.math('DIVIDE', T.math('SUBTRACT', tsep.outputs[1], 0.5), TILT_SD[1])
 
+    rattr = T.node('ShaderNodeAttribute', (-1800, -400), attribute_name='tg_roughness')
+    rough = _sock(rattr.outputs, 'Fac', 'Factor')
+    # the engine's fine detail grows with the ground's roughness (a smooth plane gets none)
+    mscale = T.math('MINIMUM', T.math('DIVIDE', rough, MICRO_ROUGH), MICRO_MAX)
     micro = T.node('ShaderNodeTexNoise', (-1400, -700))
     micro.label = 'Fine terrain detail'
     if hasattr(micro, 'normalize'):
@@ -251,8 +304,8 @@ def build_surface_material(name, layers, terrain, edge=0.02, bump_strength=1.0, 
     _sock(micro.inputs, 'Roughness').default_value = 0.5
     msep = T.node('ShaderNodeSeparateColor', (-1200, -700))
     T.link(_sock(micro.outputs, 'Color'), msep.inputs[0])
-    gxs = T.math('ADD', gxs, T.math('MULTIPLY', T.math('SUBTRACT', msep.outputs[0], 0.5), MICRO_SLOPE / MICRO_NOISE_SD[0]))
-    gys = T.math('ADD', gys, T.math('MULTIPLY', T.math('SUBTRACT', msep.outputs[1], 0.5), MICRO_SLOPE / MICRO_NOISE_SD[1]))
+    gxs = T.math('ADD', gxs, T.math('MULTIPLY', T.math('MULTIPLY', T.math('SUBTRACT', msep.outputs[0], 0.5), MICRO_SLOPE / MICRO_NOISE_SD[0]), mscale))
+    gys = T.math('ADD', gys, T.math('MULTIPLY', T.math('MULTIPLY', T.math('SUBTRACT', msep.outputs[1], 0.5), MICRO_SLOPE / MICRO_NOISE_SD[1]), mscale))
     slope = T.math('SQRT', T.math('ADD', T.math('MULTIPLY', gxs, gxs), T.math('MULTIPLY', gys, gys)))
 
     def bumped_slope(sigma):
@@ -260,8 +313,6 @@ def build_surface_material(name, layers, terrain, edge=0.02, bump_strength=1.0, 
         ay = T.math('ADD', gys, T.math('MULTIPLY', ty, sigma))
         return T.math('SQRT', T.math('ADD', T.math('MULTIPLY', ax, ax), T.math('MULTIPLY', ay, ay)))
 
-    rattr = T.node('ShaderNodeAttribute', (-1800, -400), attribute_name='tg_roughness')
-    rough = _sock(rattr.outputs, 'Fac', 'Factor')
 
     def limits(lim, h):
         """sum of exp(-t) over a layer's enabled limits, or None when it has none."""
@@ -309,7 +360,15 @@ def build_surface_material(name, layers, terrain, edge=0.02, bump_strength=1.0, 
         off.inputs[1].default_value = tuple((v % 4096.0) * 1.3 for v in o)
         T.link(off.outputs[0], noise.inputs['Vector'])
         fac = _sock(noise.outputs, 'Fac', 'Factor')
-        n = T.math('ADD', T.math('MULTIPLY', T.math('SUBTRACT', fac, 0.5), NOISE_SD / FBM_SD), NOISE_MEAN)
+        z = T.math('MULTIPLY', T.math('SUBTRACT', fac, 0.5), math.sqrt(1.0 - FINE_W) / FBM_SD)
+        z = T.math('ADD', z, T.math('MULTIPLY', fine_noise(i), math.sqrt(FINE_W)))
+        # The engine's coverage (0x10026a20) is sigmoid(4 (k n + 2 (1 + k) (th - 0.5))), k the
+        # layer's VARI, n its noise: a threshold 0.5 - k n / (2 (1 + k)) and an edge 1 / (8 (1 + k))
+        # in th.  n is scaled so that at k = 1 the threshold is Normal(NOISE_MEAN, NOISE_SD).
+        k = max(L.variation, 0.0) if L.variation else 1.0
+        kk = (k / (1.0 + k)) / 0.5
+        n = T.math('ADD', T.math('MULTIPLY', z, NOISE_SD * kk), 0.5 - (0.5 - NOISE_MEAN) * kk)
+        layer_edge = edge / (8.0 * (1.0 + k))
         th = T.val(L.coverage)
         sl = slope
         if L.slope and (L.slope[0] or L.slope[1]) and 0 <= L.parent < len(layers):
@@ -319,7 +378,7 @@ def build_surface_material(name, layers, terrain, edge=0.02, bump_strength=1.0, 
             d = limits(lim, h)
             if d is not None:
                 th = T.math('SUBTRACT', th, d)
-        x = T.math('DIVIDE', T.math('SUBTRACT', th, n), max(edge, 1e-4))
+        x = T.math('DIVIDE', T.math('SUBTRACT', th, n), max(layer_edge, 1e-4))
         cov = T.math('DIVIDE', 1.0, T.math('ADD', 1.0, T.math('EXPONENT', T.math('MULTIPLY', T.math('MINIMUM', T.math('MAXIMUM', x, -60.0), 60.0), -1.0))))
         pm = masks[L.parent] if 0 <= L.parent < len(masks) else None
         if pm is not None:
@@ -356,26 +415,86 @@ def build_surface_material(name, layers, terrain, edge=0.02, bump_strength=1.0, 
 
 
 # ---------------------------------------------------------------------------------- water
+def atmosphere_dim(s):
+    """Per channel, how much the denser or thinner air of the atmosphere dims the light on the
+    ground compared with Standard_average.atm's (1 for that)."""
+    m = 1.0 / math.sin(math.radians(max(s['sun_alt'], 5.0)))
+    out = []
+    for c in range(3):
+        t = ATM_DIM[0] * (s['haze_density'] - 0.2) + ATM_DIM[1] * (s['sky_density'] * s['sky_colour'][c] - 0.2 * SKY_STD[c])
+        out.append(max(0.05, min(2.0, math.exp(-t * m))))
+    return tuple(out)
+
+
+def ground_light(s):
+    """Light on flat white ground in this importer's units: the sun plus the sky's ambient."""
+    tr = sun_transmittance(s['sun_alt'])
+    dim = atmosphere_dim(s)
+    zen, hor = sky_colours(s)
+    sun = SUN_K * s['sun_strength'] / 1.5 * max(math.sin(math.radians(s['sun_alt'])), 0.0)
+    return tuple(dim[c] * (sun * s['sun_colour'][c] * tr[c] + SKY_AMBIENT * (zen[c] + 0.06 * (hor[c] - zen[c])))
+                 for c in range(3))
+
+
 def haze_settings(s, scale):
-    """(colour, distance in metres) for the aerial haze the engine adds to distant land and
-    water: the horizon colour, reached as 1 - exp(-distance / d).  d is set by eye against the
-    engine's renders (about 8 km for Standard_average.atm at 30 m a grid unit)."""
-    _, hor = sky_colours(s)
-    d = HAZE_DISTANCE / max(s['haze_density'], 1e-3) * scale
-    return hor, d
+    """The engine's aerial haze, as two parts (haze and blue sky), each a list of
+    (light added per grid unit, light taken away per grid unit, half-height) at sea level;
+    see HAZE_SCATTER."""
+    g = tuple(x * k for x, k in zip(ground_light(s), HAZE_LIGHT_K))
+    hz = (tuple(HAZE_SCATTER[0] * s['haze_density'] * s['haze_colour'][c] * g[c] for c in range(3)),
+          tuple(HAZE_EXTINCT[0] * s['haze_density'] for c in range(3)),
+          max(s['haze_half_height'], 1e-3))
+    sk = (tuple(HAZE_SCATTER[1] * s['sky_density'] * s['sky_colour'][c] * g[c] for c in range(3)),
+          tuple(HAZE_EXTINCT[1] * s['sky_density'] * s['sky_colour'][c] for c in range(3)),
+          max(s['sky_half_height'], 1e-3))
+    return {'scale': scale, 'parts': (hz, sk)}
 
 
 def _hazed(T, shader, haze):
-    """Mixes a surface shader towards the haze colour with distance from the camera."""
+    """Adds the haze between the camera and the point: light scattered in along the way and
+    light lost, through air that thins with height (integrated exactly along the ray)."""
     if not haze:
         return shader
-    colour, dist = haze
+    scale = haze['scale']
     cam = T.node('ShaderNodeCameraData')
-    far = T.math('SUBTRACT', 1.0, T.math('EXPONENT', T.math('DIVIDE', _sock(cam.outputs, 'View Distance'), -dist)))
+    geo = T.node('ShaderNodeNewGeometry')
+    d = T.math('DIVIDE', _sock(cam.outputs, 'View Distance'), scale)            # grid units
+    psep = T.node('ShaderNodeSeparateXYZ')
+    T.link(geo.outputs['Position'], psep.inputs[0])
+    isep = T.node('ShaderNodeSeparateXYZ')
+    T.link(geo.outputs['Incoming'], isep.inputs[0])
+    hp = T.math('DIVIDE', psep.outputs[2], scale)
+    rise = T.math('MULTIPLY', isep.outputs[2], d)          # camera height - point height
+    hc = T.math('ADD', hp, rise)
+    scat, tau = [0.0] * 3, [0.0] * 3
+    for add, ext, hh in haze['parts']:
+        # optical depth = d * rho(camera) * (1 - exp(-x)) / x, x = ln2 (h_point - h_camera) / hh
+        rho_c = T.math('POWER', 2.0, T.math('MINIMUM', T.math('DIVIDE', hc, -hh), 30.0))
+        x = T.math('MULTIPLY', rise, -math.log(2.0) / hh)
+        x = T.math('MINIMUM', T.math('MAXIMUM', x, -30.0), 30.0)
+        small = T.math('LESS_THAN', T.math('ABSOLUTE', x), 1e-3)
+        xs = T.math('ADD', x, T.math('MULTIPLY', small, 1e-3))
+        g = T.math('DIVIDE', T.math('SUBTRACT', 1.0, T.math('EXPONENT', T.math('MULTIPLY', xs, -1.0))), xs)
+        od = T.math('MULTIPLY', T.math('MULTIPLY', d, rho_c), g)
+        for c in range(3):
+            scat[c] = T.math('MULTIPLY', od, add[c]) if isinstance(scat[c], float) else T.math('ADD', scat[c], T.math('MULTIPLY', od, add[c]))
+            tau[c] = T.math('MULTIPLY', od, ext[c]) if isinstance(tau[c], float) else T.math('ADD', tau[c], T.math('MULTIPLY', od, ext[c]))
+    comb = T.node('ShaderNodeCombineXYZ')
+    trans = []
+    for c, axis in enumerate('XYZ'):
+        t = T.math('EXPONENT', T.math('MULTIPLY', tau[c], -1.0))
+        trans.append(t)
+        # light scattered in, less what is lost again on the way: s (1 - t) / tau
+        inl = T.math('DIVIDE', T.math('MULTIPLY', scat[c], T.math('SUBTRACT', 1.0, t)), T.math('MAXIMUM', tau[c], 1e-8))
+        trans.append(inl)
+    tavg = T.math('MULTIPLY', T.math('ADD', T.math('ADD', trans[0], trans[2]), trans[4]), 1.0 / 3.0)
+    lost = T.math('MAXIMUM', T.math('SUBTRACT', 1.0, tavg), 1e-5)
+    for c, axis in enumerate('XYZ'):
+        T.link(T.math('DIVIDE', trans[2 * c + 1], lost), comb.inputs[axis])
     em = T.node('ShaderNodeEmission')
-    em.inputs['Color'].default_value = (*colour, 1.0)
+    T.link(comb.outputs[0], em.inputs['Color'])
     mix = T.node('ShaderNodeMixShader')
-    T.link(far, mix.inputs[0])
+    T.link(T.math('SUBTRACT', 1.0, tavg), mix.inputs[0])
     T.link(shader, mix.inputs[1])
     T.link(em.outputs[0], mix.inputs[2])
     return mix.outputs[0]
@@ -426,10 +545,11 @@ def sun_transmittance(alt):
 def build_sun(name, s, collection):
     light = bpy.data.lights.new(name, 'SUN')
     tr = sun_transmittance(s['sun_alt'])
-    light.color = tuple(min(1.0, c * t) for c, t in zip(s['sun_colour'], tr))
+    dim = atmosphere_dim(s)
+    light.color = tuple(min(1.0, c * t * k) for c, t, k in zip(s['sun_colour'], tr, dim))
     # measured: the engine's standard sun (strength 1.5) lights flat white ground to
-    # 0.9 * LIGC * sin(altitude) in its light units; a Blender sun of strength E gives E/pi
-    light.energy = math.pi * 0.9 * s['sun_strength'] / 1.5
+    # SUN_K * LIGC * sin(altitude) in its light units; a Blender sun of strength E gives E/pi
+    light.energy = math.pi * SUN_K * s['sun_strength'] / 1.5
     light.angle = math.radians(max(s['sun_diameter'], 0.01))
     ob = bpy.data.objects.new(name, light)
     collection.objects.link(ob)
@@ -504,11 +624,13 @@ def build_world(name, s, style='TERRAGEN', sun_obj=None, strength=1.0):
         c = T.math('ADD', c, T.math('MULTIPLY', glow, gscale * s['sun_colour'][i]))
         c = T.math('ADD', T.math('MULTIPLY', c, T.math('SUBTRACT', 1.0, below)), T.math('MULTIPLY', below, ground[i]))
         T.link(c, comb.inputs[axis])
-    T.link(comb.outputs[0], bg.inputs['Color'])
-    # the engine's ambient light on open ground is about 1.3 times what its visible sky gives
+    # the light the sky gives surfaces: SKY_AMBIENT times what the camera sees, dimmed in dense air
     lp = T.node('ShaderNodeLightPath', (200, 300))
-    amb = T.math('ADD', T.math('MULTIPLY', T.math('SUBTRACT', 1.0, lp.outputs['Is Camera Ray']), SKY_AMBIENT - 1.0), 1.0)
-    T.link(T.math('MULTIPLY', amb, strength), bg.inputs['Strength'])
+    vm = T.node('ShaderNodeVectorMath', (400, -200), operation='MULTIPLY')
+    T.link(comb.outputs[0], vm.inputs[0])
+    vm.inputs[1].default_value = tuple(SKY_AMBIENT * k for k in atmosphere_dim(s))
+    T.link(T.mix_rgb(lp.outputs['Is Camera Ray'], vm.outputs[0], comb.outputs[0]), bg.inputs['Color'])
+    bg.inputs['Strength'].default_value = strength
     return world
 
 
@@ -565,7 +687,7 @@ def render_settings(scene, s):
 # ----------------------------------------------------------------------------------- all
 def import_scene(context, terrain, layers=None, world=None, atmosphere=None, name='Terragen',
                  step=1, smooth=True, material=True, water='AUTO', sun=True, sky='TERRAGEN',
-                 camera=True, settings=True, edge=0.02, bump_strength=1.0, haze=True):
+                 camera=True, settings=True, edge=1.0, bump_strength=1.0, haze=True):
     """Adds the scene to a new collection and returns it.  water: 'AUTO' (when the world has a
     water level, or the terrain dips below the default one), 'ON' or 'OFF'."""
     s = formats.scene_settings(terrain, world, atmosphere)
@@ -577,7 +699,8 @@ def import_scene(context, terrain, layers=None, world=None, atmosphere=None, nam
     coll.objects.link(ter)
     ter['terragen_scale'] = terrain.scale
     if material:
-        mat = build_surface_material(name + ' surface', layers or default_layers(), terrain, edge, bump_strength, hz)
+        mat = build_surface_material(name + ' surface', layers or default_layers(), terrain, edge, bump_strength, hz,
+                                     2.0 / (max(s['zoom'], 1e-3) * max(s['image'][0], 1)))
         me.materials.append(mat)
     made = {'terrain': ter}
     lo = min(float(v) for v in terrain.heights)
