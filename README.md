@@ -29,7 +29,7 @@ the only one of its kind (`.ter`, `.srf`, `.tgw`, `.atm`). Each can also be name
 | `.ter` terrain | a mesh in metres (grid spacing and height scale from the file), with a `tg_roughness` attribute |
 | `.srf` surface | a node material: each layer's colour where its altitude and slope limits and coverage noise put it, children inside parents, bumps scaled by the terrain's roughness |
 | `.tgw` world | the camera (position, target, bank, zoom), the water plane, the sun's direction, image size and exposure |
-| `.atm` atmosphere | the sun's colour and strength, the sky colours, the glow round the sun and the distance haze |
+| `.atm` atmosphere | the sun's colour and strength, the sky colours, the glow round the sun, the distance haze and the cloud layer |
 
 Options: a coarser mesh (*Step*), smooth shading, layer edge softness, bump strength, water on,
 off or automatic, the sky as Terragen's colours, Blender's physical Sky Texture, or none, and
@@ -73,31 +73,57 @@ The light was fitted to the engine's own renders (run headless through the WebAs
   with the sun across the face. They tilt the shading normal at 0.7 of their slope test strength,
   which scored best. Much of this follows the web preview's shader and the engine's own code
   (shade_point, surface_shade, layer_bumps and layer_coverage), checked against its renders.
+- **Clouds:** the engine's cloud layer is a grid of 513 × 513 bytes made by midpoint displacement
+  from the atmosphere's seed. `clouds.py` repeats the engine's steps and its C library's random
+  numbers, so the pattern is the engine's to the byte. The importer lays it on a sheet at the
+  layer's altitude, centred on the terrain and curving down with the engine's planet (32 times
+  the terrain's size), and shades it with the engine's formula (the cloud shader at 0x1001d430):
+  thickness from the pattern, bias, contrast and depth; light through it 0.99 to the power of the
+  thickness; lit by the sun, brightest looking towards it, and by the sky. Like the engine's it
+  casts no shadows. *Clouds* in the import options turns it on or off.
 
 Scored with NVIDIA's FLIP (0 is identical) at 320 × 240 against the engine:
 
-| View | Start | Sun, sky, haze | Cliffs | Engine's slope and coverage |
-|---|---|---|---|---|
-| Snowy islands, `Standard_average` | 0.511 | 0.374 | 0.365 | 0.372 |
-| Cliff face, `Standard_average` | 0.533 | 0.355 | 0.322 | 0.311 |
-| Sand and grass by water, `Clear_average` | 0.320 | 0.289 | 0.287 | 0.288 |
-| Desert from above, `Dense_average` | 0.547 | 0.331 | 0.326 | 0.327 |
-| Close cliff 1, `GrassAndSnow2` |  | 0.328 | 0.289 | 0.283 |
-| Close cliff 2, `GrassAndSnow2` |  | 0.277 | 0.256 | 0.249 |
-| Close cliff 3, `GrassAndSnow2` |  | 0.289 | 0.251 | 0.245 |
-| Close cliff 4, `GrassAndSand2`, `Clear_average` |  | 0.315 | 0.313 | 0.312 |
-| Mean of all eight |  | 0.320 | 0.301 | 0.298 |
+| View | Start | Sun, sky, haze | Cliffs | Engine's slope and coverage | Clouds |
+|---|---|---|---|---|---|
+| Snowy islands, `Standard_average` | 0.511 | 0.374 | 0.365 | 0.372 | 0.358 |
+| Cliff face, `Standard_average` | 0.533 | 0.355 | 0.322 | 0.311 | 0.283 |
+| Sand and grass by water, `Clear_average` | 0.320 | 0.289 | 0.287 | 0.288 | 0.288 |
+| Desert from above, `Dense_average` | 0.547 | 0.331 | 0.326 | 0.327 | 0.323 |
+| Close cliff 1, `GrassAndSnow2` |  | 0.328 | 0.289 | 0.283 | 0.238 |
+| Close cliff 2, `GrassAndSnow2` |  | 0.277 | 0.256 | 0.249 | 0.238 |
+| Close cliff 3, `GrassAndSnow2` |  | 0.289 | 0.251 | 0.245 | 0.244 |
+| Close cliff 4, `GrassAndSand2`, `Clear_average` |  | 0.315 | 0.313 | 0.312 | 0.290 |
+| Mean of all eight |  | 0.320 | 0.301 | 0.298 | 0.283 |
 
-The snowy islands view is a little worse: its nearest slope comes out snowier than the engine's,
-which puts grass there.
+In the engine's slope and coverage column the snowy islands view got a little worse: its nearest
+slope comes out snowier than the engine's, which puts grass there. Most views show some sky, so
+the clouds help all eight.
+
+Five more views look up into the sky (from the snowy islands' camera), scored with and without
+the cloud layer:
+
+| View | No clouds | Clouds |
+|---|---|---|
+| Looking up, `Standard_average` | 0.267 | 0.252 |
+| Towards a low sun, `Standard_average` | 0.346 | 0.336 |
+| Looking up, `Clear_average` | 0.277 | 0.275 |
+| Low sun, `Sunset` | 0.565 | 0.531 |
+| `Overcast` | 0.665 | 0.779 |
+
+Under `Overcast` the clouds themselves come out close to the engine's grey (0.56 with haze off),
+but this importer's haze is much too strong in that air and washes them out; the sunset's sky
+and haze are also far from the engine's. Both are the atmosphere, not the clouds.
 
 Not done or not checked:
 
 - Only run headless with Blender 5.3's Python module (`bpy` from PyPI): the zip installs as an
   extension and imports there. It has not been opened in Blender's interface, and not tried on
   Blender 4.2 itself.
-- No clouds, no shadows from the haze, no planet curvature (the `.ter` file's curvature flag is
-  read but ignored).
+- No shadows from the haze, and no planet curvature for the terrain (the `.ter` file's
+  curvature flag is read but ignored); the clouds do curve down with the planet, as the engine's
+  do. The clouds' small-scale texture is Blender's noise in place of the engine's own, and how
+  much a cloud shades itself is fitted (the engine marches the sun's ray through the layer).
 - Rays that skim within a grid unit or so of the ground get much less haze in the engine than this
   gives. The sky is fitted to one atmosphere only, and is too blue near the horizon under denser
   ones. The physical sky option's sun rotation and the camera's bank direction have not been

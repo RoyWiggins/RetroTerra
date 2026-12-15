@@ -23,8 +23,11 @@ addon_utils.enable('cycles', default_set=True)
 import io_import_terragen  # noqa: E402
 io_import_terragen.register()
 
-# extra import options as JSON, e.g. TG_OPTS='{"haze": false}'
+# extra import options as JSON, e.g. TG_OPTS='{"haze": false}'; TG_BUILD overrides build.py's
+# fitted constants for a trial, e.g. TG_BUILD='{"CLOUD_SUN": 1.2}'
 import json  # noqa: E402
+for k, v in json.loads(os.environ.get('TG_BUILD', '{}')).items():
+    setattr(io_import_terragen.build, k, v)
 res = bpy.ops.import_scene.terragen(filepath=os.path.abspath(scene_file), **json.loads(os.environ.get('TG_OPTS', '{}')))
 print('import:', res)
 scene = bpy.context.scene

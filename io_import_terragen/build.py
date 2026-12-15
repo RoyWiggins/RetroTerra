@@ -662,6 +662,180 @@ def build_water(name, terrain, s, collection, haze=None):
     return ob
 
 
+# ----------------------------------------------------------------------------------- clouds
+CLOUD_MESH = 192          # quads across the cloud layer's mesh (it curves with the planet)
+CLOUD_OCTAVES = (1.0, 1.7, 2.89, 4.913)   # the engine's turbulence steps by 1.7 (0x10020b00)
+CLOUD_NOISE_K = 0.676     # Blender's 2D noise, scaled to the engine's Perlin noise (std 0.211)
+CLOUD_SHADOW = 1.0        # how much a cloud shades itself from the sun (fitted)
+CLOUD_SLANT = 1.0         # how the self-shading grows as the sun sinks (fitted)
+CLOUD_SUN = 1.0           # sunlight on the clouds, over the engine's (fitted)
+CLOUD_AMB = 1.0           # sky light on the clouds, over the engine's (fitted)
+
+
+def _cloud_image(name, D, n):
+    import numpy as np
+    W = n + 1
+    img = bpy.data.images.new(name, W, W, alpha=False, float_buffer=True)
+    try:
+        img.colorspace_settings.name = 'Non-Color'
+    except TypeError:
+        pass
+    a = np.asarray(D, dtype=np.float32).reshape(W, W)
+    px = np.empty((W, W, 4), dtype=np.float32)
+    px[..., 0] = px[..., 1] = px[..., 2] = a
+    px[..., 3] = 1.0
+    img.pixels.foreach_set(px.ravel())
+    img.file_format = 'OPEN_EXR'
+    try:
+        img.pack()
+    except RuntimeError:
+        pass
+    return img
+
+
+def build_clouds(name, terrain, s, collection, haze=None):
+    """Terragen's cloud layer (see clouds.py): a sheet at the layer's altitude, curved down with
+    the planet, showing the engine's own cloud pattern.  Following the engine's cloud shader
+    (0x1001d430, its flat-layer branch): with q = max(0, pattern + bias), the layer is
+    sqrt(q / 256) * contrast * q * depth thick and lets 0.99 ** thickness of the light through.
+    It is lit by the sun (brightest looking towards it, dimmer where thick) and the sky, and
+    hazed like everything else.  It casts no shadows: the engine dims the ground under clouds
+    by a fixed amount instead, which the sun's strength already holds."""
+    from . import clouds
+    c = s['clouds']
+    n = clouds.CELLS
+    D, small = clouds.generate(c['seed'], c['persistence'], c['feature'])
+    scale = terrain.scale
+    size, alt = c['size'], c['altitude']
+    cell = size / n
+    off = (size - (terrain.w - 1)) / 2.0          # the layer's corner, in grid units
+    cx, cy = (terrain.w - 1) / 2.0, (terrain.h - 1) / 2.0
+    R = clouds.planet_radius(terrain.w)
+
+    # the sheet, in metres, dropping R - sqrt(R^2 - d^2) below the layer's altitude
+    M = CLOUD_MESH
+    verts, faces = [], []
+    for j in range(M + 1):
+        for i in range(M + 1):
+            gx, gy = -off + size * i / M, -off + size * j / M
+            d2 = (gx - cx) ** 2 + (gy - cy) ** 2
+            z = alt - (R - math.sqrt(max(R * R - d2, 0.0)))
+            verts.append((gx * scale, gy * scale, z * scale))
+    for j in range(M):
+        for i in range(M):
+            a = j * (M + 1) + i
+            faces.append((a, a + 1, a + M + 2, a + M + 1))
+    me = bpy.data.meshes.new(name)
+    me.from_pydata(verts, [], faces)
+    me.update()
+    ob = bpy.data.objects.new(name, me)
+    collection.objects.link(ob)
+    for attr in ('visible_shadow', 'visible_diffuse', 'visible_transmission', 'visible_volume_scatter'):
+        if hasattr(ob, attr):
+            setattr(ob, attr, False)
+
+    m = _new_material(name)
+    try:
+        m.blend_method = 'BLEND'
+    except (AttributeError, TypeError):
+        pass
+    T = _Tree(m.node_tree)
+    img = _cloud_image(name + ' pattern', D, n)
+    out = T.node('ShaderNodeOutputMaterial', (1600, 0))
+    tc = T.node('ShaderNodeTexCoord', (-1800, 0))
+    sep = T.node('ShaderNodeSeparateXYZ', (-1600, 0))
+    T.link(tc.outputs['Object'], sep.inputs[0])
+    u = T.math('DIVIDE', T.math('ADD', T.math('DIVIDE', sep.outputs[0], scale), off), cell)
+    v = T.math('DIVIDE', T.math('ADD', T.math('DIVIDE', sep.outputs[1], scale), off), cell)
+
+    def texel(i, j):
+        vec = T.node('ShaderNodeCombineXYZ')
+        T.link(T.math('DIVIDE', T.math('ADD', i, 0.5), float(n + 1)), vec.inputs[0])
+        T.link(T.math('DIVIDE', T.math('ADD', j, 0.5), float(n + 1)), vec.inputs[1])
+        tex = T.node('ShaderNodeTexImage')
+        tex.image = img
+        tex.interpolation = 'Closest'
+        tex.extension = 'EXTEND'
+        T.link(vec.outputs[0], tex.inputs['Vector'])
+        sc = T.node('ShaderNodeSeparateColor')
+        T.link(tex.outputs['Color'], sc.inputs[0])
+        return sc.outputs[0]
+
+    # the pattern, linear over each cell's two triangles (split as the terrain's are)
+    i, j = T.math('FLOOR', u), T.math('FLOOR', v)
+    fu, fv = T.math('SUBTRACT', u, i), T.math('SUBTRACT', v, j)
+    i1, j1 = T.math('ADD', i, 1.0), T.math('ADD', j, 1.0)
+    d00, d10, d01, d11 = texel(i, j), texel(i1, j), texel(i, j1), texel(i1, j1)
+    lo = T.math('ADD', d00, T.math('ADD', T.math('MULTIPLY', T.math('SUBTRACT', d10, d00), fu),
+                                    T.math('MULTIPLY', T.math('SUBTRACT', d01, d00), fv)))
+    hi = T.math('ADD', d11, T.math('ADD', T.math('MULTIPLY', T.math('SUBTRACT', d01, d11), T.math('SUBTRACT', 1.0, fu)),
+                                    T.math('MULTIPLY', T.math('SUBTRACT', d10, d11), T.math('SUBTRACT', 1.0, fv))))
+    den = T.mix_f(T.math('GREATER_THAN', T.math('ADD', fu, fv), 1.0), lo, hi)
+    # plus turbulence at twice the cell rate: sum of (|perlin(f p)| - 0.225) / sqrt(f)
+    turb = None
+    for k, f in enumerate(CLOUD_OCTAVES):
+        vec = T.node('ShaderNodeCombineXYZ')
+        T.link(T.math('ADD', T.math('MULTIPLY', u, 2.0 * f), 37.1 * k), vec.inputs[0])
+        T.link(T.math('ADD', T.math('MULTIPLY', v, 2.0 * f), 11.7 * k), vec.inputs[1])
+        nz = T.node('ShaderNodeTexNoise')
+        nz.noise_dimensions = '2D'
+        if hasattr(nz, 'normalize'):
+            nz.normalize = True
+        _sock(nz.inputs, 'Scale').default_value = 1.0
+        _sock(nz.inputs, 'Detail').default_value = 0.0
+        T.link(vec.outputs[0], nz.inputs['Vector'])
+        a = T.math('ABSOLUTE', T.math('MULTIPLY', T.math('SUBTRACT', _sock(nz.outputs, 'Fac', 'Factor'), 0.5), 2.0 * CLOUD_NOISE_K))
+        t = T.math('MULTIPLY', T.math('SUBTRACT', a, 0.225), 1.0 / math.sqrt(f))
+        turb = t if turb is None else T.math('ADD', turb, t)
+    den = T.math('ADD', den, T.math('MULTIPLY', turb, small))
+    inside = T.math('MULTIPLY', T.math('MULTIPLY', T.math('GREATER_THAN', u, 0.0), T.math('GREATER_THAN', v, 0.0)),
+                    T.math('MULTIPLY', T.math('LESS_THAN', u, n - 0.001), T.math('LESS_THAN', v, n - 0.001)))
+    q = T.math('MULTIPLY', T.math('MAXIMUM', T.math('ADD', den, float(c['bias'])), 0.0), inside)
+    thick = T.math('MULTIPLY', T.math('MULTIPLY', T.math('SQRT', T.math('MULTIPLY', q, 1.0 / 256.0)), q),
+                   c['contrast'] * c['depth'])
+    ln99 = math.log(0.99)
+    trans = T.math('EXPONENT', T.math('MULTIPLY', thick, ln99))
+    # the sun's light crosses more of the layer the lower it is (normalised to 30 degrees up)
+    slant = (0.5 / max(math.sin(math.radians(s['sun_alt'])), 0.05)) ** CLOUD_SLANT
+    sun_t = T.math('EXPONENT', T.math('MULTIPLY', thick, ln99 * 0.25 * CLOUD_SHADOW * slant))
+    # brightest looking towards the sun: 256 (1 - exp(-(1 / angle) ** sqrt(T) / 256))
+    geo = T.node('ShaderNodeNewGeometry')
+    sd = formats.sun_direction(s['sun_heading'], s['sun_alt'])
+    dot = T.node('ShaderNodeVectorMath', operation='DOT_PRODUCT')
+    T.link(geo.outputs['Incoming'], dot.inputs[0])
+    dot.inputs[1].default_value = tuple(-x for x in sd)
+    ang = T.math('MAXIMUM', T.math('ARCCOSINE', T.math('MINIMUM', T.math('MAXIMUM', _sock(dot.outputs, 'Value'), -1.0), 1.0)),
+                 0.00872665)
+    glow = T.math('POWER', T.math('DIVIDE', 1.0, ang), T.math('SQRT', trans))
+    phase = T.math('MULTIPLY', T.math('SUBTRACT', 1.0, T.math('EXPONENT', T.math('DIVIDE', glow, -256.0))), 256.0)
+    # light, in this importer's units: the engine's 1.5 * sun is the Blender sun's E / pi, and
+    # the engine's other light terms (toward, up, away) are in its units, SUN_K / 1.2 of ours
+    tr = sun_transmittance(s['sun_alt'])
+    dim = atmosphere_dim(s)
+    sunc = [SUN_K * s['sun_strength'] / 1.5 * s['sun_colour'][k] * tr[k] * dim[k] * 0.9 / 0.8 for k in range(3)]
+    u0 = SUN_K / 1.2
+    sl = s['sky_light_scale']
+    lit = T.math('MULTIPLY', phase, sun_t)
+    comb = T.node('ShaderNodeCombineXYZ')
+    for k, axis in enumerate('XYZ'):
+        toward = u0 * sl * s['sky_light_toward'][k]
+        rest = u0 * sl * (s['sky_light_up'][k] + s['sky_light_away'][k])
+        col = T.math('ADD', T.math('MULTIPLY', lit, 0.5 * CLOUD_SUN * sunc[k]),
+                     T.math('MULTIPLY', T.math('ADD', T.math('MULTIPLY', sun_t, toward), rest), 0.5 * CLOUD_AMB))
+        T.link(col, comb.inputs[axis])
+    em = T.node('ShaderNodeEmission')
+    T.link(comb.outputs[0], em.inputs['Color'])
+    see = T.node('ShaderNodeBsdfTransparent')
+    mix = T.node('ShaderNodeMixShader')
+    T.link(T.math('SUBTRACT', 1.0, trans), mix.inputs[0])
+    T.link(see.outputs[0], mix.inputs[1])
+    # haze on the cloud's own light only: what shows through it is the sky, hazed already
+    T.link(_hazed(T, em.outputs[0], haze), mix.inputs[2])
+    T.link(mix.outputs[0], out.inputs['Surface'])
+    me.materials.append(m)
+    return ob
+
+
 # ------------------------------------------------------------------------------- sun, sky
 def sun_transmittance(alt):
     """The engine's sun on flat ground dims and yellows as it sinks: per-channel transmittance
@@ -855,7 +1029,7 @@ def render_settings(scene, s):
 # ----------------------------------------------------------------------------------- all
 def import_scene(context, terrain, layers=None, world=None, atmosphere=None, name='Terragen',
                  step=1, smooth=True, material=True, water='AUTO', sun=True, sky='TERRAGEN',
-                 camera=True, settings=True, edge=1.0, bump_strength=1.0, haze=True):
+                 camera=True, settings=True, edge=1.0, bump_strength=1.0, haze=True, clouds='AUTO'):
     """Adds the scene to a new collection and returns it.  water: 'AUTO' (when the world has a
     water level, or the terrain dips below the default one), 'ON' or 'OFF'."""
     s = formats.scene_settings(terrain, world, atmosphere)
@@ -874,6 +1048,8 @@ def import_scene(context, terrain, layers=None, world=None, atmosphere=None, nam
     lo = min(float(v) for v in terrain.heights)
     if water == 'ON' or (water == 'AUTO' and (s['has_water'] or lo < s['water_level'])):
         made['water'] = build_water(name + ' water', terrain, s, coll, hz)
+    if clouds == 'ON' or (clouds == 'AUTO' and s['clouds_on'] and sky == 'TERRAGEN'):
+        made['clouds'] = build_clouds(name + ' clouds', terrain, s, coll, hz)
     sun_ob = None
     if sun:
         sun_ob = made['sun'] = build_sun(name + ' sun', s, coll)

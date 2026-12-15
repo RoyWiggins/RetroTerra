@@ -12,6 +12,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'io_import_terragen'))
 import formats  # noqa: E402
+import clouds  # noqa: E402
 
 DIST = os.path.join(HERE, '..', '..', 'dist')
 
@@ -155,6 +156,26 @@ class SceneTests(unittest.TestCase):
         r = formats.roughness_map(self.ter)
         self.assertEqual(len(r), 81)
         self.assertEqual(float(max(r)), 0.0)
+
+
+class TestClouds(unittest.TestCase):
+    def test_settings_from_atmosphere(self):
+        a = formats.read_chunks(os.path.join(DIST, 'Clear_average.atm'))
+        c = formats.scene_settings(None, None, a)['clouds']
+        self.assertEqual((c['seed'], c['feature'], c['bias']), (38383, -3, -27))
+        self.assertAlmostEqual(c['contrast'], 3.8, places=5)
+
+    def test_pattern_is_the_engines(self):
+        # the engine's own grid for Standard_average.atm (seed 8838), read from its memory
+        import hashlib
+        D, small = clouds.generate(8838, 0.32, -3)
+        self.assertEqual(len(D), 513 * 513)
+        self.assertEqual(hashlib.sha1(bytes(v & 255 for v in D)).hexdigest(),
+                         'ff4b4e28fee0abac4e104f3d95627e428e360d83')
+        self.assertAlmostEqual(small, 4.2999, places=3)    # the engine's layer field +0x14
+
+    def test_planet_radius(self):
+        self.assertEqual(clouds.planet_radius(257), 8192.0)
 
 
 if __name__ == '__main__':

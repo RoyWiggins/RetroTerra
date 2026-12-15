@@ -73,6 +73,10 @@ class IMPORT_SCENE_OT_terragen(bpy.types.Operator, ImportHelper):
         ('AUTO', 'Auto', 'When the world file sets a water level or the terrain dips below the default one'),
         ('ON', 'On', 'Always add the water plane'),
         ('OFF', 'Off', 'No water plane')])
+    clouds: EnumProperty(name='Clouds', default='AUTO', items=[
+        ('AUTO', 'Auto', 'The atmosphere\'s cloud layer, unless the world file turns clouds off (Terragen sky only)'),
+        ('ON', 'On', 'Always add the cloud layer'),
+        ('OFF', 'Off', 'No clouds')])
     sun: BoolProperty(name='Sun', default=True)
     sky: EnumProperty(name='Sky', default='TERRAGEN', items=[
         ('TERRAGEN', 'Terragen colours', 'A sky from the atmosphere\'s sky and haze colours'),
@@ -99,6 +103,7 @@ class IMPORT_SCENE_OT_terragen(bpy.types.Operator, ImportHelper):
         sub.prop(self, 'edge'); sub.prop(self, 'bump_strength')
         col = lay.column(heading='Scene')
         col.prop(self, 'water')
+        col.prop(self, 'clouds')
         col.prop(self, 'sun')
         col.prop(self, 'sky')
         col.prop(self, 'haze')
@@ -132,7 +137,8 @@ class IMPORT_SCENE_OT_terragen(bpy.types.Operator, ImportHelper):
         build.import_scene(context, terrain, layers, world, atmos, name=name, step=self.step,
                            smooth=self.smooth, material=self.material, water=self.water, sun=self.sun,
                            sky=self.sky, camera=self.camera, settings=self.settings, edge=self.edge,
-                           bump_strength=self.bump_strength, haze=self.haze)
+                           bump_strength=self.bump_strength, haze=self.haze,
+                           clouds=self.clouds)
         used = ', '.join(os.path.basename(p) for p in (ter, srf, tgw, atm) if p)
         self.report({'INFO'}, 'Imported ' + used)
         return {'FINISHED'}

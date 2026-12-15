@@ -19,6 +19,11 @@ File layouts (checked against the recompiled Terragen.dll in terragen_port/, see
 import math
 import struct
 
+try:
+    from . import clouds
+except ImportError:          # loaded on its own, as the tests do
+    import clouds
+
 __all__ = ['Terrain', 'Layer', 'read_ter', 'read_chunks', 'read_srf', 'scene_settings', 'TerragenFormatError']
 
 
@@ -130,9 +135,16 @@ def _chunks(b, o, end):
         o = d + ((n + 3) & ~3)
 
 
-def _value(b, d, n):
-    """A leaf chunk's value: float, colour (3 x uint16 / 256), several floats, or a string."""
+INT_TAGS = {'GFSZ', 'GSED'}     # the cloud layer's feature size and seed are int32s
+
+
+def _value(b, d, n, tag=None):
+    """A leaf chunk's value: float, int, colour (3 x uint16 / 256), several floats, or a string."""
     data = b[d:d + n]
+    if n == 4 and tag in INT_TAGS:
+        return struct.unpack('<i', data)[0]
+    if n == 2:
+        return struct.unpack('<h', data)[0]
     if n == 4:
         return struct.unpack('<f', data)[0]
     if n == 6:
@@ -157,7 +169,7 @@ def read_chunks(path_or_bytes):
             if tag in GROUPS:
                 v = walk(d, d + n)
             else:
-                v = _value(b, d, n)
+                v = _value(b, d, n, tag)
             out.setdefault(tag, v)
         return out
     out = walk(16, len(b))
@@ -328,6 +340,9 @@ def scene_settings(terrain=None, world=None, atmosphere=None):
         'water_colour': _colour(wat.get('DIFC'), (16 / 256, 16 / 256, 16 / 256)),
         'water_reflect_grazing': _f(wat.get('MAXR'), 1.0),
         'water_reflect_normal': _f(wat.get('MINR'), 0.0),
+        # the cloud layer (clouds.settings), and whether the world shows it (CLAC, on by default)
+        'clouds': clouds.settings(A.get('CLDL')),
+        'clouds_on': _f(wl.get('CLAC'), 1) != 0,
     }
     return s
 
