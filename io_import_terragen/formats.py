@@ -223,6 +223,8 @@ def read_srf(path_or_bytes, max_layers=None):
                     scan(d, d + n, True, path + tag + '/')
                 elif not (tag in f and len(f[tag][2]) <= len(path)):
                     f[tag] = (d, n, path)       # the shallowest copy of a tag wins
+                if tag == 'ORIG' and path.startswith('DENS') and 'DENS_ORIG' not in f:
+                    f['DENS_ORIG'] = (d, n, path)   # the coverage noise's own origin, not the bumps'
         scan(o, end, False, '')
 
         def fl(tag, i=0):
@@ -244,8 +246,8 @@ def read_srf(path_or_bytes, max_layers=None):
             L.mter = fl('MTER')
         if 'VARI' in f and f['VARI'][2] == 'DENS/':
             L.variation = fl('VARI')
-        if 'ORIG' in f and f['ORIG'][2].startswith('DENS'):
-            L.origin = (fl('ORIG'), fl('ORIG', 1), fl('ORIG', 2))
+        if 'DENS_ORIG' in f:
+            L.origin = (fl('DENS_ORIG'), fl('DENS_ORIG', 1), fl('DENS_ORIG', 2))
 
         def lim(e, l, fz):
             if e not in f:

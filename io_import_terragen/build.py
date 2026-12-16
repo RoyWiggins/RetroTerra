@@ -38,7 +38,9 @@ FBM_SD = 0.06           # 3D noise on a plane, roughness 0.7071, detail 6 to 11
 # the layer's smallest features (gpu3d.js): about 0.42 per axis per octave of bump amount.  The
 # same bumps, all octaves the pixel resolves, tilt the shading normal.
 BUMP_K = 0.42
-SLOPE_TEST_K = 1.0                  # the bumps' share in the layers' slope tests, times BUMP_K
+SLOPE_TEST_K = 0.25                 # the bumps' share in the layers' slope tests, times BUMP_K: point by
+                                    # point on one-layer scenes with sharp slope limits, 0.25 matched the
+                                    # engine's cover (1 counted the ground 5 to 12 points steeper)
 
 
 # -------------------------------------------------------------------------------- helpers
@@ -82,6 +84,15 @@ ENGINE_GRAD = True                  # slope as the engine's shade_point measures
 COV_OCTAVES = False                 # the coverage noise's octaves follow the footprint, as the engine's (scored worse so far)
 COV_REF_OCTAVES = 9.0               # how many it had where NOISE_MEAN and NOISE_SD were measured
 COV_MEAN_GROWS = True               # its mean grows with them too (False: fixed at NOISE_MEAN)
+# The engine's own coverage noise (value_noise and value_fbm, 0x1001fc30 and 0x10020290): a
+# 128 x 128 table of rand() values from srand(1), smoothstep-interpolated, summed over octaves of
+# equal strength at (point / T + the layer's DENS origin) * 2^k, T the terrain's size in grid
+# units (256 for a 257 grid; inferred from the engine on 257 grids).  Measured point by point on a
+# one-layer scene: the octaves down to about T / footprint follow the table exactly (the last two
+# fading out), and what is finer acts as white noise of spread ENG_WHITE in the same units.
+ENGINE_NOISE = True
+ENG_WHITE = 0.39
+ENG_BIAS = 0.0                      # added to the noise sum
 FBM_OCTAVE_SD = 0.25                # spread of one octave of Blender's unnormalised 3D noise on a plane
 FINE_U = 0.03                       # bound on the cube noise's quantile; trims lone bright cubes
 SUN_K = 0.97                        # flat white ground in full sun, fitted at 15, 30 and 60 degrees
@@ -277,6 +288,33 @@ def _engine_gradient(T, img, terrain, gx, gy):
     return T.math('MULTIPLY', dx, inv), T.math('MULTIPLY', dy, inv)
 
 
+def _noise_table_image():
+    """The engine's value-noise table as a 128 x 128 float image (texel (i, j) = table[j][i])."""
+    import numpy as np
+    img = bpy.data.images.get('Terragen noise table')
+    if img is not None and tuple(img.size) == (128, 128):
+        return img
+    st, t = 1, np.empty(0x4000, np.float32)
+    for i in range(0x4000):                   # the C library's rand() after srand(1)
+        st = (st * 214013 + 2531011) & 0xffffffff
+        t[i] = np.float32(((st >> 16) & 0x7fff) * np.float32(1.0 / 32767.0)) - np.float32(0.5)
+    img = bpy.data.images.new('Terragen noise table', 128, 128, alpha=False, float_buffer=True)
+    try:
+        img.colorspace_settings.name = 'Non-Color'
+    except TypeError:
+        pass
+    px = np.empty((128, 128, 4), np.float32)
+    px[..., 0] = px[..., 1] = px[..., 2] = t.reshape(128, 128)
+    px[..., 3] = 1.0
+    img.pixels.foreach_set(px.ravel())
+    img.file_format = 'OPEN_EXR'
+    try:
+        img.pack()
+    except RuntimeError:
+        pass
+    return img
+
+
 def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, haze=None, pixel_angle=None, s=None):
     """The terrain's material from its surface layers (see the module's notes)."""
     m = _new_material(name)
@@ -341,6 +379,44 @@ def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, h
         u = T.math('MINIMUM', T.math('MAXIMUM', _sock(wn.outputs, 'Value'), FINE_U), 1.0 - FINE_U)
         # the logistic quantile, scaled to unit spread
         return T.math('MULTIPLY', T.math('LOGARITHM', T.math('DIVIDE', u, T.math('SUBTRACT', 1.0, u)), math.e), 0.5513)
+
+    tsize = float(max(terrain.w, terrain.h) - 1)
+
+    def engine_noise(origin, fpv):
+        """The engine's coverage noise sum at the cube centre, octaves faded out as it does."""
+        img = _noise_table_image()
+        sepg = T.node('ShaderNodeSeparateXYZ')
+        T.link(grid.outputs[0], sepg.inputs[0])
+        lv = T.math('LOGARITHM', T.math('DIVIDE', tsize, T.math('MAXIMUM', fpv, 1e-6)), 2.0) if fpv is not None else None
+        total = None
+        for k in range(16):
+            if lv is None and k > 10:
+                break
+            f = 2.0 ** k
+            uv = []
+            for a in range(2):
+                o = (math.floor(origin[a]) % 128) * f % 128 + (origin[a] - math.floor(origin[a])) * f
+                u = T.math('ADD', T.math('MULTIPLY', sepg.outputs[a], f / tsize), o % 128.0)
+                u = T.math('WRAP', u, 128.0, 0.0)
+                iu = T.math('FLOOR', u)
+                fu = T.math('SUBTRACT', u, iu)
+                sm = T.math('MULTIPLY', T.math('MULTIPLY', fu, fu), T.math('SUBTRACT', 3.0, T.math('MULTIPLY', fu, 2.0)))
+                # a linear lookup at the smoothstepped position is the engine's smoothstep blend
+                uv.append(T.math('DIVIDE', T.math('ADD', T.math('ADD', iu, sm), 0.5), 128.0))
+            cmb = T.node('ShaderNodeCombineXYZ')
+            T.link(uv[0], cmb.inputs[0]); T.link(uv[1], cmb.inputs[1])
+            tex = T.node('ShaderNodeTexImage')
+            tex.image = img; tex.interpolation = 'Linear'; tex.extension = 'REPEAT'
+            T.link(cmb.outputs[0], tex.inputs['Vector'])
+            v = _sock(tex.outputs, 'Color')
+            bw = T.node('ShaderNodeSeparateColor') if 'ShaderNodeSeparateColor' in dir(bpy.types) else T.node('ShaderNodeSeparateRGB')
+            T.link(v, bw.inputs[0])
+            v = bw.outputs[0]
+            if lv is not None:
+                w = T.math('MINIMUM', T.math('MAXIMUM', T.math('ADD', T.math('MULTIPLY', T.math('SUBTRACT', lv, float(k)), 0.5), 0.4), 0.0), 1.0)
+                v = T.math('MULTIPLY', v, w)
+            total = v if total is None else T.math('ADD', total, v)
+        return total
 
     rattr = T.node('ShaderNodeAttribute', (-1800, -400), attribute_name='tg_roughness')
     rough = _sock(rattr.outputs, 'Fac', 'Factor')
@@ -484,7 +560,11 @@ def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, h
         # in th.  n is scaled so that at k = 1 the threshold is Normal(NOISE_MEAN, NOISE_SD).
         k = max(L.variation, 0.0) if L.variation else 1.0
         kk = (k / (1.0 + k)) / 0.5
-        if COV_OCTAVES and fp is not None:
+        if ENGINE_NOISE:
+            N = T.math('ADD', engine_noise(L.origin, fp), ENG_BIAS)
+            N = T.math('ADD', N, T.math('MULTIPLY', fine_noise(i), ENG_WHITE))
+            n = T.math('SUBTRACT', 0.5, T.math('MULTIPLY', N, kk / 4.0))
+        elif COV_OCTAVES and fp is not None:
             # The engine's noise (value_fbm, 0x10020290) adds octaves of equal strength from
             # NOISE_SIZE down to a quarter of the footprint, so close to the camera it has more
             # of them: a wider spread (and mean), and patches at every size down to the pixel.

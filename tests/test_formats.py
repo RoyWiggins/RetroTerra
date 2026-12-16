@@ -122,6 +122,12 @@ class SceneTests(unittest.TestCase):
     def setUp(self):
         self.ter = formats.read_ter(make_ter(9, 9, [0] * 81, scale=30.0))
 
+    def test_coverage_noise_origins(self):
+        # each layer's coverage noise has its own origin (DENS/VART/SETT), not its bumps' one
+        layers = formats.read_srf(os.path.join(DIST, 'DesertAndGrass.srf'))
+        self.assertEqual(layers[0].origin[:2], (21003.0, 31621.0))
+        self.assertEqual(len({L.origin for L in layers}), len(layers))
+
     def test_defaults(self):
         s = formats.scene_settings(self.ter, None, None)
         self.assertAlmostEqual(s['zoom'], math.sqrt(2), places=4)
