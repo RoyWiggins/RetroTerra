@@ -180,7 +180,7 @@ class Atmosphere:
         m = ok[:, None]
         return np.where(m, A2, A), np.where(m, B2, B)
 
-    def sky_profile(self, cam, elev):
+    def sky_profile(self, cam, elev, lower=True):
         """The sky seen from cam (grid units) at elevations elev (radians, array): (A, B), so that
         the sky's colour toward a direction is A + phase * B.  The haze is the same all round
         but for the glow, so one vertical fan of rays gives the whole sky."""
@@ -213,18 +213,19 @@ class Atmosphere:
             f = (self.top - alt) / (alt - cam[2])
             E2 = E1 + f * (E1 - P0)
             A, B = self._segments(E1, E2, A, B, r0)
-            A, B = self._segments(P0, E1, A, B, r0)
+            if lower:
+                A, B = self._segments(P0, E1, A, B, r0)
         else:
             hit = elev > -0.02
             far = P0 + d * (4.0 * self.top / np.maximum(np.sin(elev), 0.01))[:, None]
             A, B = self._segments(P0, far, A, B, r0)
         return A, B, hit
 
-    def sky_image(self, cam, width=1024, height=512):
+    def sky_image(self, cam, width=1024, height=512, lower=True):
         """The sky as an equirectangular image for Blender's Environment Texture (rows bottom to
         top, RGBA float), in the engine's light units."""
         rows = (np.arange(height) + 0.5) / height * math.pi - math.pi / 2
-        A, B, hit = self.sky_profile(cam, rows)
+        A, B, hit = self.sky_profile(cam, rows, lower)
         # below the lowest ray that meets the sheet, the horizon's colour
         ok = np.nonzero(hit)[0]
         j0 = ok.min() if len(ok) else height // 2

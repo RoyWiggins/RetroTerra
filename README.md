@@ -81,6 +81,17 @@ The light was fitted to the engine's own renders (run headless through the WebAs
   with the sun across the face. They tilt the shading normal at 0.7 of their slope test strength,
   which scored best. Much of this follows the web preview's shader and the engine's own code
   (shade_point, surface_shade, layer_bumps and layer_coverage), checked against its renders.
+- **Water:** ported from the engine's water code (0x10035020). Its waves are octaves of folded
+  noise, each 1.7 times finer and weaker, down to about the pixel. How much it reflects goes as
+  (1 − cos)² of the angle to the eye, with the wave normals pulled towards the eye as the engine
+  does, so far water is a mirror of the haze and sky and near water shows its own dark colour.
+  The sun's glint on it is the engine's wide one, about 0.1 radians across. How finely the waves
+  are drawn and how much of the water's lit colour shows were set by FLIP.
+- **Light paths and noise:** the engine has no bounce light, so the importer turns Cycles'
+  diffuse bounces and caustics off and works the sky light on surfaces out exactly in the
+  shader, instead of sampling the sky. Bounce light off the mirror water was carrying the sun's
+  glint onto snow in shade as bright specks; those are gone, and the renders are much less
+  grainy at the same samples.
 - **Clouds:** the engine's cloud layer is a grid of 513 × 513 bytes made by midpoint displacement
   from the atmosphere's seed. `clouds.py` repeats the engine's steps and its C library's random
   numbers, so the pattern is the engine's to the byte. The importer lays it on a sheet at the
@@ -92,17 +103,17 @@ The light was fitted to the engine's own renders (run headless through the WebAs
 
 Scored with NVIDIA's FLIP (0 is identical) at 320 × 240 against the engine:
 
-| View | Start | Sun, sky, haze | Cliffs | Engine's slope and coverage | Clouds | Engine's atmosphere |
-|---|---|---|---|---|---|---|
-| Snowy islands, `Standard_average` | 0.511 | 0.374 | 0.365 | 0.372 | 0.358 | 0.263 |
-| Cliff face, `Standard_average` | 0.533 | 0.355 | 0.322 | 0.311 | 0.283 | 0.244 |
-| Sand and grass by water, `Clear_average` | 0.320 | 0.289 | 0.287 | 0.288 | 0.288 | 0.148 |
-| Desert from above, `Dense_average` | 0.547 | 0.331 | 0.326 | 0.327 | 0.323 | 0.268 |
-| Close cliff 1, `GrassAndSnow2` |  | 0.328 | 0.289 | 0.283 | 0.238 | 0.199 |
-| Close cliff 2, `GrassAndSnow2` |  | 0.277 | 0.256 | 0.249 | 0.238 | 0.186 |
-| Close cliff 3, `GrassAndSnow2` |  | 0.289 | 0.251 | 0.245 | 0.244 | 0.203 |
-| Close cliff 4, `GrassAndSand2`, `Clear_average` |  | 0.315 | 0.313 | 0.312 | 0.290 | 0.245 |
-| Mean of all eight |  | 0.320 | 0.301 | 0.298 | 0.283 | 0.220 |
+| View | Start | Sun, sky, haze | Cliffs | Engine's slope and coverage | Clouds | Engine's atmosphere | Water, light paths |
+|---|---|---|---|---|---|---|---|
+| Snowy islands, `Standard_average` | 0.511 | 0.374 | 0.365 | 0.372 | 0.358 | 0.263 | 0.238 |
+| Cliff face, `Standard_average` | 0.533 | 0.355 | 0.322 | 0.311 | 0.283 | 0.244 | 0.246 |
+| Sand and grass by water, `Clear_average` | 0.320 | 0.289 | 0.287 | 0.288 | 0.288 | 0.148 | 0.125 |
+| Desert from above, `Dense_average` | 0.547 | 0.331 | 0.326 | 0.327 | 0.323 | 0.268 | 0.266 |
+| Close cliff 1, `GrassAndSnow2` |  | 0.328 | 0.289 | 0.283 | 0.238 | 0.199 | 0.204 |
+| Close cliff 2, `GrassAndSnow2` |  | 0.277 | 0.256 | 0.249 | 0.238 | 0.186 | 0.186 |
+| Close cliff 3, `GrassAndSnow2` |  | 0.289 | 0.251 | 0.245 | 0.244 | 0.203 | 0.202 |
+| Close cliff 4, `GrassAndSand2`, `Clear_average` |  | 0.315 | 0.313 | 0.312 | 0.290 | 0.245 | 0.216 |
+| Mean of all eight |  | 0.320 | 0.301 | 0.298 | 0.283 | 0.220 | 0.210 |
 
 In the engine's slope and coverage column the snowy islands view got a little worse: its nearest
 slope comes out snowier than the engine's, which puts grass there. Most views show some sky, so
@@ -112,16 +123,22 @@ fitted tint) were then set by FLIP over all thirteen views.
 
 Five more views look up into the sky (from the snowy islands' camera):
 
-| View | No clouds | Clouds | Engine's atmosphere |
-|---|---|---|---|
-| Looking up, `Standard_average` | 0.267 | 0.252 | 0.128 |
-| Towards a low sun, `Standard_average` | 0.346 | 0.336 | 0.193 |
-| Looking up, `Clear_average` | 0.277 | 0.275 | 0.119 |
-| Low sun, `Sunset` | 0.565 | 0.531 | 0.301 |
-| `Overcast` | 0.665 | 0.779 | 0.268 |
+| View | No clouds | Clouds | Engine's atmosphere | Water, light paths |
+|---|---|---|---|---|
+| Looking up, `Standard_average` | 0.267 | 0.252 | 0.128 | 0.118 |
+| Towards a low sun, `Standard_average` | 0.346 | 0.336 | 0.193 | 0.174 |
+| Looking up, `Clear_average` | 0.277 | 0.275 | 0.119 | 0.105 |
+| Low sun, `Sunset` | 0.565 | 0.531 | 0.301 | 0.291 |
+| `Overcast` | 0.665 | 0.779 | 0.268 | 0.254 |
 
 What is left under `Overcast` is mostly the clouds, brighter and more contrasting than the engine's
-flat grey; under `Sunset`, the clouds' colours and the water.
+flat grey; under `Sunset`, the clouds' colours and the water. Over all thirteen views the mean
+went from 0.213 to 0.202 with the water and light paths.
+
+Where the rest of the difference lies, by part of the picture: the near ground is the largest
+share in every view that shows it (0.11 to 0.23 of the score), then the water (0.03 to 0.08),
+then the clouds under `Overcast` and `Sunset` (about 0.12 each); the far ground and the sky add
+little. Some 0.05 to 0.13 is the floor between two renders of the same scene at 16 samples.
 
 Not done or not checked:
 
@@ -141,7 +158,13 @@ Not done or not checked:
 - The engine pushes grass off steep slopes sooner than its rules say (on tilted test planes half
   of it is gone by a slope of 1.7 where they say 1.9); Blender follows the rules, so cliffs show
   more grass than the engine's. Close to the camera the engine adds fractal detail to the terrain
-  as it renders; here the near triangles stay flat, so snow can cover a whole one. Water is greyer than the engine's, with smaller waves.
+  as it renders; here the near triangles stay flat. Near the camera the engine's ground gets
+  different cover from Blender's: on the snowy islands a patchwork of grass, rock and snow where
+  Blender has mostly snow, and in the desert rock and sand where Blender has grass. The coverage
+  rules match the engine's code, and giving the coverage noise more octaves near the camera, or
+  the slope tests steeper bumps, scored worse overall (steeper bumps did help the desert), so the
+  cause is still open. Far water is a little brighter and greyer than the engine's, whose
+  reflection is bluer.
 
 ## Tests
 

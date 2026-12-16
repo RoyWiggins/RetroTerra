@@ -38,6 +38,7 @@ FBM_SD = 0.06           # 3D noise on a plane, roughness 0.7071, detail 6 to 11
 # the layer's smallest features (gpu3d.js): about 0.42 per axis per octave of bump amount.  The
 # same bumps, all octaves the pixel resolves, tilt the shading normal.
 BUMP_K = 0.42
+SLOPE_TEST_K = 1.0                  # the bumps' share in the layers' slope tests, times BUMP_K
 
 
 # -------------------------------------------------------------------------------- helpers
@@ -78,6 +79,10 @@ BUMP_SHADE = 0.7                    # the bumps' tilt of the shading normal, tim
 FINE_W = 0.9                        # share of the coverage noise's spread that changes cube to cube
 TWO_PASS = True                     # surface_shade's second, finer coverage test (breaks up snow edges)
 ENGINE_GRAD = True                  # slope as the engine's shade_point measures it, from a height texture
+COV_OCTAVES = False                 # the coverage noise's octaves follow the footprint, as the engine's (scored worse so far)
+COV_REF_OCTAVES = 9.0               # how many it had where NOISE_MEAN and NOISE_SD were measured
+COV_MEAN_GROWS = True               # its mean grows with them too (False: fixed at NOISE_MEAN)
+FBM_OCTAVE_SD = 0.25                # spread of one octave of Blender's unnormalised 3D noise on a plane
 FINE_U = 0.03                       # bound on the cube noise's quantile; trims lone bright cubes
 SUN_K = 0.97                        # flat white ground in full sun, fitted at 15, 30 and 60 degrees
 SKY_AMBIENT = 1.0                   # extra light the sky gives surfaces over what the camera sees
@@ -272,7 +277,7 @@ def _engine_gradient(T, img, terrain, gx, gy):
     return T.math('MULTIPLY', dx, inv), T.math('MULTIPLY', dy, inv)
 
 
-def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, haze=None, pixel_angle=None):
+def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, haze=None, pixel_angle=None, s=None):
     """The terrain's material from its surface layers (see the module's notes)."""
     m = _new_material(name)
     T = _Tree(m.node_tree)
@@ -285,7 +290,12 @@ def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, h
     except KeyError:
         pass
     HZ = _haze_nodes(T, haze) if haze and haze.get('engine') else None
-    T.link(_hazed(T, bsdf.outputs[0], haze, HZ), out.inputs['Surface'])
+    lit = bsdf.outputs[0]
+    if ANALYTIC_AMBIENT and s is not None:
+        add = T.node('ShaderNodeAddShader')
+        T.link(bsdf.outputs[0], add.inputs[0])
+        lit = add.outputs[0]
+    T.link(_hazed(T, lit, haze, HZ), out.inputs['Surface'])
 
     # position in grid units (object space), altitude in grid units, slope as a tangent
     tc = T.node('ShaderNodeTexCoord', (-1800, 200))
@@ -418,7 +428,7 @@ def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, h
 
     def bumped_slope(level, amp_sock):
         bx, by = octave_sum(level) if isinstance(level, int) else octave_sum_at(level)
-        k = T.math('MULTIPLY', amp_sock, BUMP_K)
+        k = T.math('MULTIPLY', amp_sock, BUMP_K * SLOPE_TEST_K)
         ax = T.math('ADD', cgx, T.math('MULTIPLY', bx, k))
         ay = T.math('ADD', cgy, T.math('MULTIPLY', by, k))
         return T.math('SQRT', T.math('ADD', T.math('MULTIPLY', ax, ax), T.math('MULTIPLY', ay, ay)))
@@ -469,14 +479,38 @@ def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, h
         off.inputs[1].default_value = tuple((v % 4096.0) * 1.3 for v in o)
         T.link(off.outputs[0], noise.inputs['Vector'])
         fac = _sock(noise.outputs, 'Fac', 'Factor')
-        z = T.math('MULTIPLY', T.math('SUBTRACT', fac, 0.5), math.sqrt(1.0 - FINE_W) / FBM_SD)
-        z = T.math('ADD', z, T.math('MULTIPLY', fine_noise(i), math.sqrt(FINE_W)))
         # The engine's coverage (0x10026a20) is sigmoid(4 (k n + 2 (1 + k) (th - 0.5))), k the
         # layer's VARI, n its noise: a threshold 0.5 - k n / (2 (1 + k)) and an edge 1 / (8 (1 + k))
         # in th.  n is scaled so that at k = 1 the threshold is Normal(NOISE_MEAN, NOISE_SD).
         k = max(L.variation, 0.0) if L.variation else 1.0
         kk = (k / (1.0 + k)) / 0.5
-        n = T.math('ADD', T.math('MULTIPLY', z, NOISE_SD * kk), 0.5 - (0.5 - NOISE_MEAN) * kk)
+        if COV_OCTAVES and fp is not None:
+            # The engine's noise (value_fbm, 0x10020290) adds octaves of equal strength from
+            # NOISE_SIZE down to a quarter of the footprint, so close to the camera it has more
+            # of them: a wider spread (and mean), and patches at every size down to the pixel.
+            # Octaves no finer than the shading cube are Blender's fBm with roughness 1, read at
+            # the cube's centre; the one or two finer ones change from cube to cube.
+            if hasattr(noise, 'normalize'):
+                noise.normalize = False
+            _sock(noise.inputs, 'Roughness').default_value = 1.0
+            n_c = T.math('ADD', T.math('FLOOR', T.math('LOGARITHM', T.math('DIVIDE', NOISE_SIZE, cs), 2.0)), 1.0)
+            n_c = T.math('MINIMUM', T.math('MAXIMUM', n_c, 1.0), 16.0)
+            T.link(T.math('SUBTRACT', n_c, 1.0), _sock(noise.inputs, 'Detail'))
+            n_t = T.math('ADD', T.math('FLOOR', T.math('LOGARITHM', T.math('DIVIDE', 4.0 * NOISE_SIZE, T.math('MAXIMUM', fp, 1e-6)), 2.0)), 1.0)
+            n_f = T.math('MAXIMUM', T.math('SUBTRACT', n_t, n_c), 0.0)
+            sd1 = NOISE_SD * 4.0 / math.sqrt(COV_REF_OCTAVES)
+            mu1 = (0.5 - NOISE_MEAN) * 4.0 / COV_REF_OCTAVES
+            N = T.math('MULTIPLY', fac, sd1 / FBM_OCTAVE_SD)
+            N = T.math('ADD', N, T.math('MULTIPLY', fine_noise(i), T.math('MULTIPLY', T.math('SQRT', n_f), sd1)))
+            if COV_MEAN_GROWS:
+                N = T.math('ADD', N, T.math('MULTIPLY', n_t, mu1))
+            else:
+                N = T.math('ADD', N, mu1 * COV_REF_OCTAVES)
+            n = T.math('SUBTRACT', 0.5, T.math('MULTIPLY', N, kk / 4.0))
+        else:
+            z = T.math('MULTIPLY', T.math('SUBTRACT', fac, 0.5), math.sqrt(1.0 - FINE_W) / FBM_SD)
+            z = T.math('ADD', z, T.math('MULTIPLY', fine_noise(i), math.sqrt(FINE_W)))
+            n = T.math('ADD', T.math('MULTIPLY', z, NOISE_SD * kk), 0.5 - (0.5 - NOISE_MEAN) * kk)
         layer_edge = edge / (8.0 * (1.0 + k))
         sloped = L.slope and (L.slope[0] or L.slope[1]) and 0 <= L.parent < len(layers)
 
@@ -516,7 +550,8 @@ def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, h
         colour = T.mix_rgb(cov, colour, tuple(L.colour))
         amp = T.mix_f(cov, amp, amp_of(L))
     if HZ:
-        T.link(tint(T, colour, HZ), _sock(bsdf.inputs, 'Base Color'))
+        colour = tint(T, colour, HZ)
+        T.link(colour, _sock(bsdf.inputs, 'Base Color'))
     elif isinstance(colour, tuple):
         _sock(bsdf.inputs, 'Base Color').default_value = (*colour, 1.0)
     else:
@@ -541,6 +576,8 @@ def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, h
     tw = T.node('ShaderNodeVectorTransform', vector_type='NORMAL', convert_from='OBJECT', convert_to='WORLD')
     T.link(nrm.outputs[0], tw.inputs[0])
     T.link(tw.outputs[0], _sock(bsdf.inputs, 'Normal'))
+    if ANALYTIC_AMBIENT and s is not None:
+        T.link(ambient(T, s, colour, tw.outputs[0]), add.inputs[1])
     m['terragen_layers'] = [L.name for L in layers]
     return m
 
@@ -727,7 +764,29 @@ def _hazed(T, shader, haze, H=None):
     return mix.outputs[0]
 
 
-def build_water(name, terrain, s, collection, haze=None):
+WATER_OCTAVES = 10         # wave octaves at most (1.7 apart): the finest is the wave size / 118
+WATER_NOISE_K = 0.676      # Blender's 2D noise, scaled to the engine's Perlin noise (as the clouds')
+WATER_FRESNEL_K = 0.5      # reflectivity = (1 - cos)^(1 / this)
+WATER_TURB_K = 1.0         # how far the normal is pulled to the eye, with the waves' height
+WATER_GLINT_K = 1.0        # the sun's glint: e^(1 - (a / w)^2) * this / w^2 times the sun, a its angle
+WATER_GLINT_W = 0.1        # ... w, radians
+WATER_ENGINE = True        # the engine's water (water_sample); False: a plain glossy surface
+WATER_THROUGH_K = 0.0      # the light through the surface, over the engine's lit water colour (FLIP: the
+                           # engine's water shows almost none of it; its bottom is far down and dark)
+WATER_WAVE_K = 1.0         # the waves' height, over the engine's (fitted)
+WATER_SKY = 'camera'       # the sky the water reflects (sky_texture's mode)
+WATER_DETAIL = 4.0         # the micropolygon whose half the finest waves reach, in pixels (FLIP)
+
+
+def build_water(name, terrain, s, collection, haze=None, pixel_angle=None):
+    """The water: a flat sheet at the water level shaded as the engine's water_sample (0x10035020).
+    Waves are octaves 1.7 apart of (|perlin| - 0.225) / f across the wave size, each as high as
+    the wave amplitude times the wave size, down to half the size the engine's micropolygon
+    would have there (about a pixel), so far water is smoother.  With c the cosine between the
+    wave's normal and the eye, pulled towards 1 by t = 1 - exp(-TURB_K * amplitude), the water
+    reflects F = (1 - c)^2 of what lies along the mirrored ray (land, sky, clouds, and the sun's
+    glint, which the sky adds for reflected rays) and lets the rest through, where it takes the
+    water's own colour lit like land."""
     ext_x, ext_y = (terrain.w - 1) * terrain.scale, (terrain.h - 1) * terrain.scale
     me = bpy.data.meshes.new(name)
     z = s['water_level']
@@ -736,31 +795,93 @@ def build_water(name, terrain, s, collection, haze=None):
     ob = bpy.data.objects.new(name, me)
     collection.objects.link(ob)
     m = _new_material(name)
+    me.materials.append(m)
     T = _Tree(m.node_tree)
     out = T.node('ShaderNodeOutputMaterial', (800, 0))
-    bsdf = T.node('ShaderNodeBsdfPrincipled', (500, 0))
-    _sock(bsdf.inputs, 'Base Color').default_value = (*s['water_colour'], 1.0)
-    _sock(bsdf.inputs, 'Roughness').default_value = 0.02
-    _sock(bsdf.inputs, 'IOR').default_value = 1.333
     HZ = _haze_nodes(T, haze) if haze and haze.get('engine') else None
-    if HZ:
-        T.link(tint(T, tuple(s['water_colour']), HZ), _sock(bsdf.inputs, 'Base Color'))
-    T.link(_hazed(T, bsdf.outputs[0], haze, HZ), out.inputs['Surface'])
-    tc = T.node('ShaderNodeTexCoord', (-600, 0))
-    wn = T.node('ShaderNodeTexNoise', (-300, 0))
-    wn.label = 'Waves'
-    if hasattr(wn, 'normalize'):
-        wn.normalize = True
-    T.link(tc.outputs['Object'], wn.inputs['Vector'])
+    wcol = tuple(s['water_colour'])
     ws = max(s['wave_size'], 1e-3)
-    _sock(wn.inputs, 'Scale').default_value = 1.0 / ws
-    _sock(wn.inputs, 'Detail').default_value = 6.0
-    _sock(wn.inputs, 'Roughness').default_value = 0.5
-    bump = T.node('ShaderNodeBump', (200, -200))
-    _sock(bump.inputs, 'Distance').default_value = s['wave_amp'] * ws
-    T.link(_sock(wn.outputs, 'Fac', 'Factor'), _sock(bump.inputs, 'Height'))
-    T.link(bump.outputs[0], _sock(bsdf.inputs, 'Normal'))
-    me.materials.append(m)
+    amp = s['wave_amp']
+    tc = T.node('ShaderNodeTexCoord', (-1600, 0))
+    sep = T.node('ShaderNodeSeparateXYZ', (-1400, 0))
+    T.link(tc.outputs['Object'], sep.inputs[0])
+    u = T.math('DIVIDE', sep.outputs[0], ws)
+    v = T.math('DIVIDE', sep.outputs[1], ws)
+    # octave k is kept while 1.7^k <= 2 ws / (the micropolygon's size), faded over one octave
+    lvl = None
+    if pixel_angle:
+        cam = T.node('ShaderNodeCameraData', (-1600, -300))
+        size = T.math('MAXIMUM', T.math('MULTIPLY', _sock(cam.outputs, 'View Distance'), pixel_angle * WATER_DETAIL), 1e-4)
+        lvl = T.math('DIVIDE', T.math('LOGARITHM', T.math('DIVIDE', 2.0 * ws, size), 1.7), 1.0)
+    waves = None
+    for k in range(WATER_OCTAVES):
+        f = 1.7 ** k
+        vec = T.node('ShaderNodeCombineXYZ')
+        T.link(T.math('MULTIPLY', u, f), vec.inputs[0])
+        T.link(T.math('MULTIPLY', v, f), vec.inputs[1])
+        nz = T.node('ShaderNodeTexNoise')
+        nz.noise_dimensions = '2D'
+        if hasattr(nz, 'normalize'):
+            nz.normalize = True
+        _sock(nz.inputs, 'Scale').default_value = 1.0
+        _sock(nz.inputs, 'Detail').default_value = 0.0
+        T.link(vec.outputs[0], nz.inputs['Vector'])
+        a = T.math('ABSOLUTE', T.math('MULTIPLY', T.math('SUBTRACT', _sock(nz.outputs, 'Fac', 'Factor'), 0.5), 2.0 * WATER_NOISE_K))
+        t = T.math('MULTIPLY', T.math('SUBTRACT', a, 0.225), 1.0 / f)
+        if lvl is not None:
+            t = T.math('MULTIPLY', t, T.math('ADD', lvl, 0.5 - k, clamp=True))
+        waves = t if waves is None else T.math('ADD', waves, t)
+    bump = T.node('ShaderNodeBump', (200, -300))
+    _sock(bump.inputs, 'Distance').default_value = 1.0
+    _sock(bump.inputs, 'Strength').default_value = 1.0
+    T.link(T.math('MULTIPLY', waves, -amp * ws * WATER_WAVE_K), _sock(bump.inputs, 'Height'))
+    nrm = bump.outputs[0]
+    geo = T.node('ShaderNodeNewGeometry', (-200, 300))
+    if not WATER_ENGINE:
+        bsdf = T.node('ShaderNodeBsdfPrincipled', (500, 0))
+        _sock(bsdf.inputs, 'Base Color').default_value = (*wcol, 1.0)
+        if HZ:
+            T.link(tint(T, wcol, HZ), _sock(bsdf.inputs, 'Base Color'))
+        _sock(bsdf.inputs, 'Roughness').default_value = 0.02
+        _sock(bsdf.inputs, 'IOR').default_value = 1.333
+        T.link(nrm, _sock(bsdf.inputs, 'Normal'))
+        T.link(_hazed(T, bsdf.outputs[0], haze, HZ), out.inputs['Surface'])
+        return ob
+    dot = T.node('ShaderNodeVectorMath', operation='DOT_PRODUCT')
+    T.link(nrm, dot.inputs[0])
+    T.link(geo.outputs['Incoming'], dot.inputs[1])
+    tt = 1.0 - math.exp(-WATER_TURB_K * amp)
+    c = T.math('ADD', T.math('MULTIPLY', _sock(dot.outputs, 'Value'), 1.0 - tt), tt)
+    F = T.math('POWER', T.math('SUBTRACT', 1.0, T.math('MINIMUM', T.math('ABSOLUTE', c), 1.0)), 1.0 / WATER_FRESNEL_K)
+    lo, hi = s['water_reflect_normal'], s['water_reflect_grazing']
+    refl = T.math('ADD', T.math('MULTIPLY', F, hi - lo), lo)
+    # reflected: a sharp mirror (the sky adds the glint); the sun light itself is left out of it
+    gl = T.node('ShaderNodeBsdfGlossy', (500, 200))
+    if hasattr(gl, 'distribution'):
+        gl.distribution = 'SHARP' if 'SHARP' in gl.bl_rna.properties['distribution'].enum_items.keys() else 'GGX'
+    _sock(gl.inputs, 'Roughness').default_value = 0.0
+    rc = T.node('ShaderNodeCombineXYZ')
+    for axis in 'XYZ':
+        T.link(refl, rc.inputs[axis])
+    T.link(tint(T, rc.outputs[0], HZ) if HZ else rc.outputs[0], gl.inputs['Color'])
+    T.link(nrm, gl.inputs['Normal'])
+    # through: the water's colour, lit like land (sun and sky), on (1 - F) of the light
+    through = T.node('ShaderNodeVectorMath', operation='SCALE')
+    through.inputs[0].default_value = tuple(k * WATER_THROUGH_K for k in wcol)
+    T.link(T.math('SUBTRACT', 1.0, F), _sock(through.inputs, 'Scale'))
+    tcol = tint(T, through.outputs[0], HZ) if HZ else through.outputs[0]
+    dif = T.node('ShaderNodeBsdfDiffuse', (500, -100))
+    T.link(tcol, dif.inputs['Color'])
+    add = T.node('ShaderNodeAddShader')
+    T.link(gl.outputs[0], add.inputs[0])
+    T.link(dif.outputs[0], add.inputs[1])
+    lit = add.outputs[0]
+    if ANALYTIC_AMBIENT and haze:
+        add2 = T.node('ShaderNodeAddShader')
+        T.link(lit, add2.inputs[0])
+        T.link(ambient(T, s, tcol, geo.outputs['Normal']), add2.inputs[1])
+        lit = add2.outputs[0]
+    T.link(_hazed(T, lit, haze, HZ), out.inputs['Surface'])
     return ob
 
 
@@ -993,16 +1114,19 @@ def build_sun(name, s, collection, terrain=None):
     return ob
 
 
-def sky_texture(T, name, s, terrain, width=1024, height=512):
+def sky_texture(T, name, s, terrain, width=1024, height=512, mode='camera'):
     """The engine's sky as seen from the camera, baked into an equirectangular image, as an
-    Environment Texture node (in Blender's units)."""
+    Environment Texture node (in Blender's units).  mode 'upper': only the air above the cloud
+    layer's sheet; 'water': as seen from the water level below the camera."""
     from . import atmosphere
     import numpy as np
     A = atmosphere.Atmosphere(s, terrain.w, terrain.h, terrain.scale)
     cam = [v / terrain.scale for v in s['camera']]
-    px = A.sky_image(cam, width, height)
+    if mode == 'water':
+        cam[2] = s['water_level'] / terrain.scale
+    px = A.sky_image(cam, width, height, lower=(mode != 'upper'))
     px[:, :, :3] /= LIGHT_K
-    img = bpy.data.images.new(name + ' sky', width, height, alpha=False, float_buffer=True)
+    img = bpy.data.images.new(name + ' sky ' + mode, width, height, alpha=False, float_buffer=True)
     img.pixels.foreach_set(px.ravel())
     img.pack()
     env = T.node('ShaderNodeTexEnvironment', (200, 200))
@@ -1082,7 +1206,62 @@ def build_world(name, s, style='TERRAGEN', sun_obj=None, strength=1.0, terrain=N
     # a face just that (a + 2/3 (b d + c n.z), over pi), so the surfaces see such a sky, scaled to
     # give flat ground what SKY_AMBIENT times the visible sky would, dimmed in dense air.
     lp = T.node('ShaderNodeLightPath', (200, 300))
+    terms, dim = sky_light_terms(s)
+    amb = T.node('ShaderNodeCombineXYZ', (400, -200))
+    for i, axis in enumerate('XYZ'):
+        a, b, c = terms[i]
+        v = T.math('ADD', T.math('ADD', T.math('MULTIPLY', _sock(dot.outputs, 'Value'), b), T.math('MULTIPLY', z, c)), a)
+        T.link(T.math('MAXIMUM', v, 0.0), amb.inputs[axis])
+    if ANALYTIC_AMBIENT:
+        # the surfaces add the sky's light themselves (ambient()), without noise
+        amb = T.node('ShaderNodeCombineXYZ', (400, -200))
+    seen_sky = comb.outputs[0]
+    if ENGINE_ATMOSPHERE and terrain is not None:
+        seen_sky = sky_texture(T, name, s, terrain)
+    # reflections (water) see the sky itself, dimmed as the rest of the sky's light
+    vm = T.node('ShaderNodeVectorMath', (400, -400), operation='MULTIPLY')
+    refl_sky = seen_sky
+    if ENGINE_ATMOSPHERE and terrain is not None and WATER_SKY != 'camera':
+        refl_sky = sky_texture(T, name, s, terrain, mode=WATER_SKY)
+    T.link(refl_sky, vm.inputs[0])
+    vm.inputs[1].default_value = tuple(SKY_AMBIENT * k for k in dim)
+    refl = vm.outputs[0]
+    if WATER_ENGINE and sun_obj is not None:
+        # the sun's glint on the water (sun_glint, 0x10034f90), added to what reflected rays see:
+        # e^(1 - (a / w)^2) * GLINT_K / w^2 times the sun's light on flat white ground facing it.
+        # The water's mirror then shows it where nothing blocks it, and not the sun light itself.
+        w = max(WATER_GLINT_W, 0.01)
+        a = T.math('ARCCOSINE', cosang)
+        g = T.math('MULTIPLY', T.math('EXPONENT', T.math('SUBTRACT', 1.0, T.math('POWER', T.math('DIVIDE', a, w), 2.0))),
+                   WATER_GLINT_K / (w * w))
+        sun_rad = [sun_obj.data.energy * k / math.pi for k in sun_obj.data.color]
+        gv = T.node('ShaderNodeVectorMath', operation='SCALE')
+        gv.inputs[0].default_value = tuple(sun_rad)
+        T.link(g, _sock(gv.inputs, 'Scale'))
+        ga = T.node('ShaderNodeVectorMath', operation='ADD')
+        T.link(refl, ga.inputs[0]); T.link(gv.outputs[0], ga.inputs[1])
+        refl = ga.outputs[0]
+        sun_obj.visible_glossy = False
+    seen = T.mix_rgb(lp.outputs['Is Camera Ray'], refl, seen_sky)
+    if ANALYTIC_AMBIENT:
+        # nothing lights the surfaces through the sky as a lamp (they add its light themselves),
+        # so Cycles needn't sample it as one: it would see the glint there and speckle the land
+        cw = getattr(world, 'cycles', None)
+        if cw is not None:
+            if hasattr(cw, 'sampling_method'):
+                cw.sampling_method = 'NONE'
+            elif hasattr(cw, 'sample_as_light'):
+                cw.sample_as_light = False
+    T.link(T.mix_rgb(lp.outputs['Is Diffuse Ray'], seen, amb.outputs[0]), bg.inputs['Color'])
+    bg.inputs['Strength'].default_value = strength
+    return world
+
+
+def sky_light_terms(s):
+    """The sky light surfaces get, as a sky whose brightness is a + b (dir . sun) + c dir.z per
+    channel: ([(a, b, c)] * 3, the dimming used for reflections)."""
     to, upc, aw = s['sky_light_toward'], s['sky_light_up'], s['sky_light_away']
+    sd = Vector(formats.sun_direction(s['sun_heading'], s['sun_alt']))
     sz = max(math.sin(math.radians(s['sun_alt'])), 0.0)
     eng_of = lambda q, i: q['sky_light_toward'][i] * (1 + sz) / 2 + q['sky_light_up'][i] + q['sky_light_away'][i] * (1 - sz) / 2
     if ENGINE_ATMOSPHERE:
@@ -1095,26 +1274,42 @@ def build_world(name, s, style='TERRAGEN', sun_obj=None, strength=1.0, terrain=N
         mean = sum(ratio) / 3.0
         ratio = [FIT_LIGHT * (mean + AMB_TINT * (r - mean)) for r in ratio]
     else:
-        flat = sky_flat_light(s, zen, hor, sd)
+        flat = sky_flat_light(s, *sky_colours(s), sd)
         dim = atmosphere_dim(s)
         ratio = [dim[i] * flat[i] / max(eng_of(s, i), 1e-6) for i in range(3)]
-    amb = T.node('ShaderNodeCombineXYZ', (400, -200))
-    for i, axis in enumerate('XYZ'):
+    terms = []
+    for i in range(3):
         k = SKY_AMBIENT * ratio[i]
-        a, b, c = k * (to[i] + upc[i] + aw[i]) / 2, k * 0.75 * (to[i] - aw[i]), k * 0.75 * upc[i]
-        v = T.math('ADD', T.math('ADD', T.math('MULTIPLY', _sock(dot.outputs, 'Value'), b), T.math('MULTIPLY', z, c)), a)
-        T.link(T.math('MAXIMUM', v, 0.0), amb.inputs[axis])
-    seen_sky = comb.outputs[0]
-    if ENGINE_ATMOSPHERE and terrain is not None:
-        seen_sky = sky_texture(T, name, s, terrain)
-    # reflections (water) see the sky itself, dimmed as the rest of the sky's light
-    vm = T.node('ShaderNodeVectorMath', (400, -400), operation='MULTIPLY')
-    T.link(seen_sky, vm.inputs[0])
-    vm.inputs[1].default_value = tuple(SKY_AMBIENT * k for k in dim)
-    seen = T.mix_rgb(lp.outputs['Is Camera Ray'], vm.outputs[0], seen_sky)
-    T.link(T.mix_rgb(lp.outputs['Is Diffuse Ray'], seen, amb.outputs[0]), bg.inputs['Color'])
-    bg.inputs['Strength'].default_value = strength
-    return world
+        terms.append((k * (to[i] + upc[i] + aw[i]) / 2, k * 0.75 * (to[i] - aw[i]), k * 0.75 * upc[i]))
+    return terms, dim
+
+
+def ambient(T, s, colour, normal):
+    """The sky's light off a matt surface of this colour with this (world) normal, as the light
+    from the sky of sky_light_terms() gives it: colour (a + 2/3 (b n.sun + c n.z)).  Worked out
+    here rather than sampled by Cycles, as the engine works it out, so shade has no speckle."""
+    terms, _ = sky_light_terms(s)
+    sd = formats.sun_direction(s['sun_heading'], s['sun_alt'])
+    dot = T.node('ShaderNodeVectorMath', operation='DOT_PRODUCT')
+    T.link(normal, dot.inputs[0])
+    dot.inputs[1].default_value = tuple(sd)
+    sep = T.node('ShaderNodeSeparateXYZ')
+    T.link(normal, sep.inputs[0])
+    comb = T.node('ShaderNodeCombineXYZ')
+    for i, axis in enumerate('XYZ'):
+        a, b, c = terms[i]
+        v = T.math('ADD', T.math('ADD', T.math('MULTIPLY', _sock(dot.outputs, 'Value'), 2.0 / 3.0 * b),
+                                  T.math('MULTIPLY', sep.outputs[2], 2.0 / 3.0 * c)), a)
+        T.link(T.math('MAXIMUM', v, 0.0), comb.inputs[axis])
+    mul = T.node('ShaderNodeVectorMath', operation='MULTIPLY')
+    if isinstance(colour, tuple):
+        mul.inputs[0].default_value = tuple(colour[:3])
+    else:
+        T.link(colour, mul.inputs[0])
+    T.link(comb.outputs[0], mul.inputs[1])
+    em = T.node('ShaderNodeEmission')
+    T.link(mul.outputs[0], em.inputs['Color'])
+    return em.outputs[0]
 
 
 def sky_flat_light(s, zen, hor, sd):
@@ -1178,6 +1373,7 @@ LIGHT_K = 1.54         # the engine's light over this importer's (its fitted lig
 ENGINE_ATMOSPHERE = True   # the engine's own sky and haze (atmosphere.py); False: the fitted ones
 FIT_LIGHT = 0.85       # the fitted lights (sun, sky light, clouds) over what they were fitted as (FLIP, with the engine's tone curve)
 AMB_TINT = 0.5         # the sky light's colour: 1 as fitted under Standard_average.atm, 0 grey (FLIP)
+ANALYTIC_AMBIENT = True   # surfaces add the sky light themselves (no sampling noise in shade)
 TONE = True            # False: Blender's Standard view on 1.4 times the light, as before
 
 
@@ -1233,6 +1429,15 @@ def render_settings(scene, s):
         pass
     scene.view_settings.exposure = 0.0
     scene.view_settings.gamma = 1.0
+    cy = getattr(scene, 'cycles', None)
+    if ANALYTIC_AMBIENT and cy is not None:
+        # the engine's light paths: the sun and the sky's light (which the surfaces add
+        # themselves), mirrored once by the water, and no light bounced off the ground; light
+        # bounced in Cycles only adds speckle (sun glints carried onto the land)
+        for k, v in (('diffuse_bounces', 0), ('glossy_bounces', 2), ('transmission_bounces', 0),
+                     ('volume_bounces', 0), ('caustics_reflective', False), ('caustics_refractive', False)):
+            if hasattr(cy, k):
+                setattr(cy, k, v)
     if TONE and hasattr(scene, 'compositing_node_group'):
         build_tone(scene, max(s['exposure'], 1e-3))
     else:
@@ -1258,12 +1463,13 @@ def import_scene(context, terrain, layers=None, world=None, atmosphere=None, nam
     ter['terragen_scale'] = terrain.scale
     if material:
         mat = build_surface_material(name + ' surface', layers or default_layers(), terrain, edge, bump_strength, hz,
-                                     2.0 / (max(s['zoom'], 1e-3) * max(s['image'][0], 1)))
+                                     2.0 / (max(s['zoom'], 1e-3) * max(s['image'][0], 1)), s if sky == 'TERRAGEN' else None)
         me.materials.append(mat)
     made = {'terrain': ter}
     lo = min(float(v) for v in terrain.heights)
     if water == 'ON' or (water == 'AUTO' and (s['has_water'] or lo < s['water_level'])):
-        made['water'] = build_water(name + ' water', terrain, s, coll, hz)
+        made['water'] = build_water(name + ' water', terrain, s, coll, hz,
+                                     2.0 / (max(s['zoom'], 1e-3) * max(s['image'][0], 1)))
     if clouds == 'ON' or (clouds == 'AUTO' and s['clouds_on'] and sky == 'TERRAGEN'):
         made['clouds'] = build_clouds(name + ' clouds', terrain, s, coll, hz)
     sun_ob = None
