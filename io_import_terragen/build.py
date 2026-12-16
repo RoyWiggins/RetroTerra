@@ -26,11 +26,11 @@ from . import formats
 
 NOISE_SIZE = 64.0      # the coverage noise's largest features, grid units (gpu3d.js)
 # A layer covers the ground where noise N ~ Normal(mean, sd) is below its threshold (coverage less
-# its limits' terms).  Measured on the engine: the snow of GrassAndSnow2.srf over flat ground at
-# altitudes from -60 to +10 grid units covers Normal(0.28, 0.17) of the threshold, of which about
-# 0.08 is the slope term the fine terrain detail adds there (the preview's 0.486, 0.24 was fitted
-# with its own engine-made density maps, which this does without).
-NOISE_MEAN, NOISE_SD = 0.2, 0.17
+# its limits' terms).  Measured point by point against the engine's own shade_point: the snow of
+# GrassAndSnow2.srf, with its limits off and its coverage set to 0.3, 0.5 and 0.7, over the
+# snowy islands view's ground.  The old mean (0.2) took off a slope term for fine terrain detail
+# that the engine does not have; at the same points it gave 79% snow where the engine has 55%.
+NOISE_MEAN, NOISE_SD = 0.40, 0.17
 # Standard deviation of Blender's normalised fBm noise output, measured on renders of the noise
 # over a plane (Blender 5.3); used to turn it into N ~ Normal(NOISE_MEAN, NOISE_SD).
 FBM_SD = 0.06           # 3D noise on a plane, roughness 0.7071, detail 6 to 11
