@@ -284,7 +284,8 @@ def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, h
         _sock(bsdf.inputs, 'Specular IOR Level', 'Specular').default_value = 0.0
     except KeyError:
         pass
-    T.link(_hazed(T, bsdf.outputs[0], haze), out.inputs['Surface'])
+    HZ = _haze_nodes(T, haze) if haze and haze.get('engine') else None
+    T.link(_hazed(T, bsdf.outputs[0], haze, HZ), out.inputs['Surface'])
 
     # position in grid units (object space), altitude in grid units, slope as a tangent
     tc = T.node('ShaderNodeTexCoord', (-1800, 200))
@@ -514,7 +515,9 @@ def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, h
         masks[i] = cov
         colour = T.mix_rgb(cov, colour, tuple(L.colour))
         amp = T.mix_f(cov, amp, amp_of(L))
-    if isinstance(colour, tuple):
+    if HZ:
+        T.link(tint(T, colour, HZ), _sock(bsdf.inputs, 'Base Color'))
+    elif isinstance(colour, tuple):
         _sock(bsdf.inputs, 'Base Color').default_value = (*colour, 1.0)
     else:
         T.link(colour, _sock(bsdf.inputs, 'Base Color'))
@@ -564,8 +567,20 @@ def ground_light(s):
                  for c in range(3))
 
 
+def engine_haze(s, terrain):
+    """The engine's own haze terms (atmosphere.Atmosphere.haze_terms) for the shaders, with the
+    sun's light taken halfway between the camera and the ground."""
+    from . import atmosphere
+    A = atmosphere.Atmosphere(s, terrain.w, terrain.h, terrain.scale)
+    hs = sorted(float(v) for v in terrain.heights)
+    ground = hs[len(hs) // 2] / terrain.scale
+    h0 = 0.5 * (s['camera'][2] / terrain.scale + ground)
+    return {'scale': terrain.scale, 'engine': True, 'terms': A.haze_terms(h0), 'sun': A.sun,
+            'sunrad': A.sunrad, 'glow': A.glow, 'glow_power': A.glow_power, 'atmosphere': A}
+
+
 def haze_settings(s, scale):
-    """The engine's aerial haze, as two parts (haze and blue sky), each a list of
+    """(Before the engine's haze was ported: kept for comparison.)  The engine's aerial haze, as two parts (haze and blue sky), each a list of
     (light added per grid unit, light taken away per grid unit, half-height) at sea level;
     see HAZE_SCATTER."""
     g = tuple(x * k for x, k in zip(ground_light(s), HAZE_LIGHT_K))
@@ -578,11 +593,95 @@ def haze_settings(s, scale):
     return {'scale': scale, 'parts': (hz, sk)}
 
 
-def _hazed(T, shader, haze):
+def _haze_nodes(T, haze):
+    """The engine's haze between the camera and the shaded point (atmosphere.py), integrated
+    along the ray through air that thins with height: per channel, the share of the point's light
+    that gets through (trans) and the light added on the way (add, in Blender's units)."""
+    scale = haze['scale']
+    cam = T.node('ShaderNodeCameraData')
+    geo = T.node('ShaderNodeNewGeometry')
+    d = T.math('DIVIDE', _sock(cam.outputs, 'View Distance'), scale)            # grid units
+    psep = T.node('ShaderNodeSeparateXYZ')
+    T.link(geo.outputs['Position'], psep.inputs[0])
+    isep = T.node('ShaderNodeSeparateXYZ')
+    T.link(geo.outputs['Incoming'], isep.inputs[0])
+    hp = T.math('DIVIDE', psep.outputs[2], scale)
+    rise = T.math('MULTIPLY', isep.outputs[2], d)          # camera height - point height
+    hc = T.math('ADD', hp, rise)
+    # the glow round the sun (0x1001b450), toward the point
+    dot = T.node('ShaderNodeVectorMath', operation='DOT_PRODUCT')
+    T.link(geo.outputs['Incoming'], dot.inputs[0])
+    dot.inputs[1].default_value = tuple(-v for v in haze['sun'])
+    ang = T.math('MAXIMUM', T.math('ARCCOSINE', T.math('MINIMUM', T.math('MAXIMUM', _sock(dot.outputs, 'Value'), -1.0), 1.0)),
+                 haze['sunrad'])
+    M = 256.0 * haze['glow']
+    ph = T.math('MULTIPLY', T.math('SUBTRACT', 1.0, T.math('EXPONENT', T.math('DIVIDE', T.math(
+        'POWER', T.math('DIVIDE', haze['glow'], ang), haze['glow_power']), -M))), M)
+    tau, add = [None] * 3, [None] * 3
+    acc = lambda a, b: b if a is None else T.math('ADD', a, b)
+    for hh, ext, a0, a1 in haze['terms']:
+        # optical depth = d (rho(camera) (1 - exp(-x)) / x - 1/64), x = ln2 (h_point - h_camera) / hh
+        rho_c = T.math('POWER', 2.0, T.math('MINIMUM', T.math('DIVIDE', hc, -hh), 30.0))
+        x = T.math('MULTIPLY', rise, -math.log(2.0) / hh)
+        x = T.math('MINIMUM', T.math('MAXIMUM', x, -30.0), 30.0)
+        small = T.math('LESS_THAN', T.math('ABSOLUTE', x), 1e-3)
+        xs = T.math('ADD', x, T.math('MULTIPLY', small, 1e-3))
+        g = T.math('DIVIDE', T.math('SUBTRACT', 1.0, T.math('EXPONENT', T.math('MULTIPLY', xs, -1.0))), xs)
+        od = T.math('MAXIMUM', T.math('MULTIPLY', d, T.math('SUBTRACT', T.math('MULTIPLY', rho_c, g), 1.0 / 64.0)), 0.0)
+        for c in range(3):
+            if ext[c]:
+                tau[c] = acc(tau[c], T.math('MULTIPLY', od, ext[c]))
+            if a0[c] or a1[c]:
+                q = T.math('MULTIPLY', od, T.math('ADD', T.math('MULTIPLY', ph, a1[c] / LIGHT_K), a0[c] / LIGHT_K))
+                add[c] = acc(add[c], q)
+    trans, light = [], []
+    for c in range(3):
+        if tau[c] is None:
+            trans.append(T.val(1.0)); light.append(add[c] if add[c] is not None else T.val(0.0)); continue
+        tc = T.math('MAXIMUM', tau[c], 1e-5)
+        t = T.math('EXPONENT', T.math('MULTIPLY', tc, -1.0))
+        trans.append(t)
+        # light added along the way, less what is lost again before the camera
+        light.append(T.math('DIVIDE', T.math('MULTIPLY', add[c], T.math('SUBTRACT', 1.0, t)), tc) if add[c] is not None else T.val(0.0))
+    tavg = T.math('MAXIMUM', T.math('MULTIPLY', T.math('ADD', T.math('ADD', trans[0], trans[1]), trans[2]), 1.0 / 3.0), 1e-5)
+    tint = T.node('ShaderNodeCombineXYZ')
+    em = T.node('ShaderNodeCombineXYZ')
+    lost = T.math('MAXIMUM', T.math('SUBTRACT', 1.0, tavg), 1e-5)
+    for c, axis in enumerate('XYZ'):
+        T.link(T.math('DIVIDE', trans[c], tavg), tint.inputs[axis])
+        T.link(T.math('DIVIDE', light[c], lost), em.inputs[axis])
+    return {'tavg': tavg, 'tint': tint.outputs[0], 'emit': em.outputs[0]}
+
+
+def tint(T, colour, H):
+    """colour (a socket or an rgb tuple) times the haze's per-channel tint (see _hazed)."""
+    if not H:
+        return colour
+    n = T.node('ShaderNodeVectorMath', operation='MULTIPLY')
+    if isinstance(colour, tuple):
+        n.inputs[0].default_value = tuple(colour[:3])
+    else:
+        T.link(colour, n.inputs[0])
+    T.link(H['tint'], n.inputs[1])
+    return n.outputs[0]
+
+
+def _hazed(T, shader, haze, H=None):
     """Adds the haze between the camera and the point: light scattered in along the way and
-    light lost, through air that thins with height (integrated exactly along the ray)."""
+    light lost, through air that thins with height (integrated exactly along the ray).  With the
+    engine's haze, H = _haze_nodes(); a shader can only be dimmed evenly, so the colour of what
+    it takes away is put on the surface's colour beforehand (tint())."""
     if not haze:
         return shader
+    if haze.get('engine'):
+        H = H or _haze_nodes(T, haze)
+        em = T.node('ShaderNodeEmission')
+        T.link(H['emit'], em.inputs['Color'])
+        mix = T.node('ShaderNodeMixShader')
+        T.link(T.math('SUBTRACT', 1.0, H['tavg']), mix.inputs[0])
+        T.link(shader, mix.inputs[1])
+        T.link(em.outputs[0], mix.inputs[2])
+        return mix.outputs[0]
     scale = haze['scale']
     cam = T.node('ShaderNodeCameraData')
     geo = T.node('ShaderNodeNewGeometry')
@@ -643,7 +742,10 @@ def build_water(name, terrain, s, collection, haze=None):
     _sock(bsdf.inputs, 'Base Color').default_value = (*s['water_colour'], 1.0)
     _sock(bsdf.inputs, 'Roughness').default_value = 0.02
     _sock(bsdf.inputs, 'IOR').default_value = 1.333
-    T.link(_hazed(T, bsdf.outputs[0], haze), out.inputs['Surface'])
+    HZ = _haze_nodes(T, haze) if haze and haze.get('engine') else None
+    if HZ:
+        T.link(tint(T, tuple(s['water_colour']), HZ), _sock(bsdf.inputs, 'Base Color'))
+    T.link(_hazed(T, bsdf.outputs[0], haze, HZ), out.inputs['Surface'])
     tc = T.node('ShaderNodeTexCoord', (-600, 0))
     wn = T.node('ShaderNodeTexNoise', (-300, 0))
     wn.label = 'Waves'
@@ -810,10 +912,12 @@ def build_clouds(name, terrain, s, collection, haze=None):
     phase = T.math('MULTIPLY', T.math('SUBTRACT', 1.0, T.math('EXPONENT', T.math('DIVIDE', glow, -256.0))), 256.0)
     # light, in this importer's units: the engine's 1.5 * sun is the Blender sun's E / pi, and
     # the engine's other light terms (toward, up, away) are in its units, SUN_K / 1.2 of ours
-    tr = sun_transmittance(s['sun_alt'])
-    dim = atmosphere_dim(s)
-    sunc = [SUN_K * s['sun_strength'] / 1.5 * s['sun_colour'][k] * tr[k] * dim[k] * 0.9 / 0.8 for k in range(3)]
-    u0 = SUN_K / 1.2
+    if ENGINE_ATMOSPHERE:
+        dm = sun_dimming(s, terrain, alt)
+    else:
+        dm = [t * d * 0.9 / 0.8 for t, d in zip(sun_transmittance(s['sun_alt']), atmosphere_dim(s))]
+    sunc = [SUN_K * s['sun_strength'] / 1.5 * s['sun_colour'][k] * dm[k] * FIT_LIGHT for k in range(3)]
+    u0 = SUN_K / 1.2 * FIT_LIGHT
     sl = s['sky_light_scale']
     lit = T.math('MULTIPLY', phase, sun_t)
     comb = T.node('ShaderNodeCombineXYZ')
@@ -824,19 +928,46 @@ def build_clouds(name, terrain, s, collection, haze=None):
                      T.math('MULTIPLY', T.math('ADD', T.math('MULTIPLY', sun_t, toward), rest), 0.5 * CLOUD_AMB))
         T.link(col, comb.inputs[axis])
     em = T.node('ShaderNodeEmission')
-    T.link(comb.outputs[0], em.inputs['Color'])
+    HZ = _haze_nodes(T, haze) if haze and haze.get('engine') else None
+    T.link(tint(T, comb.outputs[0], HZ), em.inputs['Color'])
     see = T.node('ShaderNodeBsdfTransparent')
     mix = T.node('ShaderNodeMixShader')
     T.link(T.math('SUBTRACT', 1.0, trans), mix.inputs[0])
     T.link(see.outputs[0], mix.inputs[1])
     # haze on the cloud's own light only: what shows through it is the sky, hazed already
-    T.link(_hazed(T, em.outputs[0], haze), mix.inputs[2])
+    T.link(_hazed(T, em.outputs[0], haze, HZ), mix.inputs[2])
     T.link(mix.outputs[0], out.inputs['Surface'])
     me.materials.append(m)
     return ob
 
 
 # ------------------------------------------------------------------------------- sun, sky
+def _standard(s):
+    """Standard_average.atm's settings with this scene's sun: what the fitted lights were fitted to."""
+    std = formats.scene_settings()
+    for k in ('sun_heading', 'sun_alt'):
+        std[k] = s[k]
+    std['clouds_on'] = True
+    return std
+
+
+def sun_dimming(s, terrain, hgt=None):
+    """Per channel, how the air and the cloud layer dim and redden the sun at height hgt (grid
+    units; the terrain's middle height if None): the fitted sun_transmittance() (Standard's air),
+    times the engine's sun colour (atmosphere.sun_colour, from its table) over what it is in
+    Standard_average.atm's air.  Overcast and sunset skies let no sun under the cloud layer."""
+    tr = sun_transmittance(s['sun_alt'])
+    if not ENGINE_ATMOSPHERE or terrain is None:
+        return tuple(t * d for t, d in zip(tr, atmosphere_dim(s)))
+    from . import atmosphere
+    hs = sorted(float(v) for v in terrain.heights)
+    ground = hs[len(hs) // 2] / terrain.scale
+    hgt = ground if hgt is None else hgt
+    this = atmosphere.Atmosphere(s, terrain.w, terrain.h, terrain.scale).sun_colour(hgt)
+    std = atmosphere.Atmosphere(_standard(s), terrain.w, terrain.h, terrain.scale).sun_colour(ground)
+    return tuple(t * a / max(b, 1e-6) for t, a, b in zip(tr, this, std))
+
+
 def sun_transmittance(alt):
     """The engine's sun on flat ground dims and yellows as it sinks: per-channel transmittance
     fitted to the engine's renders under Standard_average.atm (airmass 1 at the zenith)."""
@@ -844,14 +975,14 @@ def sun_transmittance(alt):
     return tuple(math.exp(-tau * (m - 1.0)) for tau in SUN_TAU)
 
 
-def build_sun(name, s, collection):
+def build_sun(name, s, collection, terrain=None):
     light = bpy.data.lights.new(name, 'SUN')
-    tr = sun_transmittance(s['sun_alt'])
-    dim = atmosphere_dim(s)
-    light.color = tuple(min(1.0, c * t * k) for c, t, k in zip(s['sun_colour'], tr, dim))
+    col = [c * k for c, k in zip(s['sun_colour'], sun_dimming(s, terrain))]
+    top = max(max(col), 1e-6)
+    light.color = tuple(c / top for c in col)
     # measured: the engine's standard sun (strength 1.5) lights flat white ground to
     # SUN_K * LIGC * sin(altitude) in its light units; a Blender sun of strength E gives E/pi
-    light.energy = math.pi * SUN_K * s['sun_strength'] / 1.5
+    light.energy = math.pi * SUN_K * s['sun_strength'] / 1.5 * top * FIT_LIGHT
     light.angle = math.radians(max(s['sun_diameter'], 0.01))
     ob = bpy.data.objects.new(name, light)
     collection.objects.link(ob)
@@ -862,7 +993,25 @@ def build_sun(name, s, collection):
     return ob
 
 
-def build_world(name, s, style='TERRAGEN', sun_obj=None, strength=1.0):
+def sky_texture(T, name, s, terrain, width=1024, height=512):
+    """The engine's sky as seen from the camera, baked into an equirectangular image, as an
+    Environment Texture node (in Blender's units)."""
+    from . import atmosphere
+    import numpy as np
+    A = atmosphere.Atmosphere(s, terrain.w, terrain.h, terrain.scale)
+    cam = [v / terrain.scale for v in s['camera']]
+    px = A.sky_image(cam, width, height)
+    px[:, :, :3] /= LIGHT_K
+    img = bpy.data.images.new(name + ' sky', width, height, alpha=False, float_buffer=True)
+    img.pixels.foreach_set(px.ravel())
+    img.pack()
+    env = T.node('ShaderNodeTexEnvironment', (200, 200))
+    env.image = img
+    env.interpolation = 'Linear'
+    return env.outputs['Color']
+
+
+def build_world(name, s, style='TERRAGEN', sun_obj=None, strength=1.0, terrain=None):
     world = bpy.data.worlds.new(name)
     try:
         world.use_nodes = True
@@ -933,22 +1082,36 @@ def build_world(name, s, style='TERRAGEN', sun_obj=None, strength=1.0):
     # a face just that (a + 2/3 (b d + c n.z), over pi), so the surfaces see such a sky, scaled to
     # give flat ground what SKY_AMBIENT times the visible sky would, dimmed in dense air.
     lp = T.node('ShaderNodeLightPath', (200, 300))
-    flat = sky_flat_light(s, zen, hor, sd)
-    dim = atmosphere_dim(s)
     to, upc, aw = s['sky_light_toward'], s['sky_light_up'], s['sky_light_away']
     sz = max(math.sin(math.radians(s['sun_alt'])), 0.0)
+    eng_of = lambda q, i: q['sky_light_toward'][i] * (1 + sz) / 2 + q['sky_light_up'][i] + q['sky_light_away'][i] * (1 - sz) / 2
+    if ENGINE_ATMOSPHERE:
+        # the engine's sky light depends on BGLI alone, not on the air: scale it as it is in
+        # Standard_average.atm, where the fitted sky fixed it
+        std = _standard(s)
+        flat = sky_flat_light(std, *sky_colours(std), sd)
+        dim = (1.0, 1.0, 1.0)
+        ratio = [flat[i] / max(eng_of(std, i), 1e-6) * s['sky_light_scale'] / std['sky_light_scale'] for i in range(3)]
+        mean = sum(ratio) / 3.0
+        ratio = [FIT_LIGHT * (mean + AMB_TINT * (r - mean)) for r in ratio]
+    else:
+        flat = sky_flat_light(s, zen, hor, sd)
+        dim = atmosphere_dim(s)
+        ratio = [dim[i] * flat[i] / max(eng_of(s, i), 1e-6) for i in range(3)]
     amb = T.node('ShaderNodeCombineXYZ', (400, -200))
     for i, axis in enumerate('XYZ'):
-        eng = to[i] * (1 + sz) / 2 + upc[i] + aw[i] * (1 - sz) / 2
-        k = SKY_AMBIENT * dim[i] * flat[i] / max(eng, 1e-6)
+        k = SKY_AMBIENT * ratio[i]
         a, b, c = k * (to[i] + upc[i] + aw[i]) / 2, k * 0.75 * (to[i] - aw[i]), k * 0.75 * upc[i]
         v = T.math('ADD', T.math('ADD', T.math('MULTIPLY', _sock(dot.outputs, 'Value'), b), T.math('MULTIPLY', z, c)), a)
         T.link(T.math('MAXIMUM', v, 0.0), amb.inputs[axis])
+    seen_sky = comb.outputs[0]
+    if ENGINE_ATMOSPHERE and terrain is not None:
+        seen_sky = sky_texture(T, name, s, terrain)
     # reflections (water) see the sky itself, dimmed as the rest of the sky's light
     vm = T.node('ShaderNodeVectorMath', (400, -400), operation='MULTIPLY')
-    T.link(comb.outputs[0], vm.inputs[0])
+    T.link(seen_sky, vm.inputs[0])
     vm.inputs[1].default_value = tuple(SKY_AMBIENT * k for k in dim)
-    seen = T.mix_rgb(lp.outputs['Is Camera Ray'], vm.outputs[0], comb.outputs[0])
+    seen = T.mix_rgb(lp.outputs['Is Camera Ray'], vm.outputs[0], seen_sky)
     T.link(T.mix_rgb(lp.outputs['Is Diffuse Ray'], seen, amb.outputs[0]), bg.inputs['Color'])
     bg.inputs['Strength'].default_value = strength
     return world
@@ -1009,6 +1172,52 @@ def build_camera(name, terrain, s, collection):
     return ob
 
 
+TONE_K = 1.38          # the engine's tone curve (0x10028aa0, mode 2): 255 (1 - exp(-1.38 x^2))^(1/4)
+TONE_POWER = 0.25      # x = Exposure * light; fitted to its skies to half a level
+LIGHT_K = 1.54         # the engine's light over this importer's (its fitted lights are in Blender units)
+ENGINE_ATMOSPHERE = True   # the engine's own sky and haze (atmosphere.py); False: the fitted ones
+FIT_LIGHT = 0.85       # the fitted lights (sun, sky light, clouds) over what they were fitted as (FLIP, with the engine's tone curve)
+AMB_TINT = 0.5         # the sky light's colour: 1 as fitted under Standard_average.atm, 0 grey (FLIP)
+TONE = True            # False: Blender's Standard view on 1.4 times the light, as before
+
+
+def tone_curve(x):
+    """The engine's display value (0 to 1) for light x times Exposure, in its units."""
+    return (1.0 - math.exp(-TONE_K * max(x, 0.0) ** 2)) ** TONE_POWER
+
+
+def build_tone(scene, exposure):
+    """The engine's tone curve as a compositor group: what Blender's Standard view then shows is
+    the engine's tone curve applied to Exposure times the light (times LIGHT_K)."""
+    name = 'Terragen tone'
+    ng = bpy.data.node_groups.get(name)
+    if ng:
+        bpy.data.node_groups.remove(ng)
+    ng = bpy.data.node_groups.new(name, 'CompositorNodeTree')
+    ng.interface.new_socket('Image', in_out='OUTPUT', socket_type='NodeSocketColor')
+    T = _Tree(ng)
+    rl = T.node('CompositorNodeRLayers', (-900, 0))
+    sep = T.node('CompositorNodeSeparateColor', (-700, 0))
+    T.link(rl.outputs['Image'], sep.inputs[0])
+    comb = T.node('CompositorNodeCombineColor', (500, 0))
+    k = exposure * LIGHT_K
+    for i in range(3):
+        x = T.math('MULTIPLY', T.math('MAXIMUM', sep.outputs[i], 0.0), k)
+        t = T.math('POWER', T.math('SUBTRACT', 1.0, T.math('EXPONENT', T.math('MULTIPLY', T.math('MULTIPLY', x, x), -TONE_K))),
+                   TONE_POWER)
+        # back to linear for the Standard view's sRGB curve
+        lin = T.math('POWER', T.math('DIVIDE', T.math('ADD', t, 0.055), 1.055), 2.4)
+        lo = T.math('DIVIDE', t, 12.92)
+        small = T.math('LESS_THAN', t, 0.04045)
+        T.link(T.math('ADD', T.math('MULTIPLY', small, lo), T.math('MULTIPLY', T.math('SUBTRACT', 1.0, small), lin)),
+               comb.inputs[i])
+    T.link(sep.outputs[3], comb.inputs[3])
+    out = T.node('NodeGroupOutput', (800, 0))
+    T.link(comb.outputs[0], out.inputs[0])
+    scene.compositing_node_group = ng
+    scene.render.use_compositing = True
+
+
 def render_settings(scene, s):
     w, h = s['image']
     if w > 0 and h > 0:
@@ -1017,13 +1226,18 @@ def render_settings(scene, s):
     if s['pixel_aspect'] > 0:
         scene.render.pixel_aspect_x = 1.0
         scene.render.pixel_aspect_y = 1.0
-    # Terragen multiplies the light by its Exposure before its tone curve (close to sRGB's)
     try:
         scene.view_settings.view_transform = 'Standard'
+        scene.view_settings.look = 'None'
     except TypeError:
         pass
-    # and its tone curve is close to sRGB applied to 1.4 times the light
-    scene.view_settings.exposure = math.log2(max(s['exposure'], 1e-3) * 1.4)
+    scene.view_settings.exposure = 0.0
+    scene.view_settings.gamma = 1.0
+    if TONE and hasattr(scene, 'compositing_node_group'):
+        build_tone(scene, max(s['exposure'], 1e-3))
+    else:
+        # no compositor groups (before Blender 5): sRGB on 1.4 times the light is close
+        scene.view_settings.exposure = math.log2(max(s['exposure'], 1e-3) * 1.4)
 
 
 # ----------------------------------------------------------------------------------- all
@@ -1033,7 +1247,9 @@ def import_scene(context, terrain, layers=None, world=None, atmosphere=None, nam
     """Adds the scene to a new collection and returns it.  water: 'AUTO' (when the world has a
     water level, or the terrain dips below the default one), 'ON' or 'OFF'."""
     s = formats.scene_settings(terrain, world, atmosphere)
-    hz = haze_settings(s, terrain.scale) if (haze and sky == 'TERRAGEN') else None
+    hz = None
+    if haze and sky == 'TERRAGEN':
+        hz = engine_haze(s, terrain) if ENGINE_ATMOSPHERE else haze_settings(s, terrain.scale)
     coll = bpy.data.collections.new(name)
     context.scene.collection.children.link(coll)
     me = build_terrain_mesh(name + ' terrain', terrain, step=step, smooth=smooth)
@@ -1052,9 +1268,9 @@ def import_scene(context, terrain, layers=None, world=None, atmosphere=None, nam
         made['clouds'] = build_clouds(name + ' clouds', terrain, s, coll, hz)
     sun_ob = None
     if sun:
-        sun_ob = made['sun'] = build_sun(name + ' sun', s, coll)
+        sun_ob = made['sun'] = build_sun(name + ' sun', s, coll, terrain)
     if sky != 'NONE':
-        context.scene.world = build_world(name + ' sky', s, sky, sun_ob)
+        context.scene.world = build_world(name + ' sky', s, sky, sun_ob, terrain=terrain)
     if camera:
         made['camera'] = build_camera(name + ' camera', terrain, s, coll)
         context.scene.camera = made['camera']

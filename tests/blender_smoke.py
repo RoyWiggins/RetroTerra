@@ -49,6 +49,8 @@ scene.render.engine = 'CYCLES'
 scene.cycles.device = 'CPU'
 scene.cycles.samples = SAMPLES
 scene.cycles.use_denoising = False
+if hasattr(scene.render, 'compositor_device'):
+    scene.render.compositor_device = 'CPU'     # no GPU here
 for k, v in json.loads(os.environ.get('TG_CYCLES', '{}')).items():
     setattr(scene.cycles, k, v)
 scene.render.resolution_x, scene.render.resolution_y = W, H

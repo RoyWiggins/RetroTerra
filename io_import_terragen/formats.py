@@ -304,6 +304,7 @@ def scene_settings(terrain=None, world=None, atmosphere=None):
     sun = A.get('SUN ', {})
     ghaz = A.get('GHAZ', {})
     bgli = A.get('BGLI', {})
+    lita = A.get('LITA', {})
     wat = W.get('WATR', {})
     s = {
         'has_camera': 'CAMX' in wl,
@@ -332,6 +333,14 @@ def scene_settings(terrain=None, world=None, atmosphere=None):
         # heights (grid units) over which the haze and the blue sky thin to half
         'haze_half_height': _f(ghaz.get('HHH '), 45.25),
         'sky_half_height': _f(ghaz.get('BHH '), 64.0),
+        # the reddening of light through thick air (dense near the ground, as the haze)
+        'red_colour': _colour(ghaz.get('RCOL'), (218 / 256, 171 / 256, 71 / 256)),
+        'red_density': _f(ghaz.get('RVAL'), 0.2),
+        'red_half_height': _f(ghaz.get('RHH '), 64.0),
+        # LITA: the light under the cloud layer (1 - CLDS of the sun), the glow round the sun
+        'cloud_light': 1.0 - _f(lita.get('CLDS'), 0.2),
+        'glow_amount': _f(lita.get('GLOA'), 1.0),
+        'glow_power': _f(lita.get('GLOP'), 1.0),
         'has_water': 'LEVL' in wat,
         # Terragen's default water level is -10 grid units; LEVL is in grid units too
         'water_level': _f(wat.get('LEVL'), -10.0) * scale,
