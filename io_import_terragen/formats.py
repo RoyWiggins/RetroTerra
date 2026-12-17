@@ -354,6 +354,8 @@ def scene_settings(terrain=None, world=None, atmosphere=None):
         'cloud_light': 1.0 - _f(lita.get('CLDS'), 0.2),
         'glow_amount': _f(lita.get('GLOA'), 1.0),
         'glow_power': _f(lita.get('GLOP'), 1.0),
+        # whether the terrain's shadows darken the air (the sun's light in the haze)
+        'air_shadows': _f(lita.get('ATSH'), 1.0) != 0,
         'has_water': 'LEVL' in wat,
         # Terragen's default water level is -10 grid units; LEVL is in grid units too
         'water_level': _f(wat.get('LEVL'), -10.0) * scale,

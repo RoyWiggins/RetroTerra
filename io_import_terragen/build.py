@@ -870,8 +870,79 @@ def engine_haze(s, terrain):
     hs = sorted(float(v) for v in terrain.heights)
     ground = hs[len(hs) // 2] / terrain.scale
     h0 = 0.5 * (s['camera'][2] / terrain.scale + ground)
-    return {'scale': terrain.scale, 'engine': True, 'terms': A.haze_terms(h0), 'sun': A.sun,
-            'sunrad': A.sunrad, 'glow': A.glow, 'glow_power': A.glow_power, 'atmosphere': A}
+    out = {'scale': terrain.scale, 'engine': True, 'terms': A.haze_terms(h0), 'sun': A.sun,
+           'sunrad': A.sunrad, 'glow': A.glow, 'glow_power': A.glow_power, 'atmosphere': A}
+    if AIR_SHADOW and s.get('air_shadows', True) and s['sun_alt'] > 0.0:
+        # the sun's part of the light each layer adds (what the terrain's shadows take away):
+        # the haze's is the part times the glow (addp), the blue sky's is BCOL S of BCOL (S + K)
+        S = [A.stre * c for c in A.sun_colour(h0)]
+        sun_add = []
+        for k in range(3):
+            if A.on[k]:
+                sun_add.append(tuple(A.blue[c] * S[c] / A.L[1] for c in range(3)) if k == 1 else (0.0,) * 3)
+        out['sun_add'] = sun_add
+        out['shadow'] = _shadow_image(terrain, s['sun_heading'], s['sun_alt'])
+    return out
+
+
+def shadow_heights(heights, heading, alt):
+    """The engine's map of the terrain's shadow in the air (built at 0x1002a880, read by
+    0x10032a40): for each grid point, the height (grid units) below which the air there is in the
+    terrain's shadow.  It walks lines of grid points toward the sun, one column (or row) at a
+    time, keeping the higher of the ground and the shadow from the point before, less the sun's
+    rise over that step.  heights: (h, w) array in grid units."""
+    import numpy as np
+    H = np.asarray(heights, dtype=np.float64)
+    h, w = H.shape
+    hd = math.radians(heading)
+    sx, sy = math.sin(hd), math.cos(hd)          # toward the sun, in (column, row)
+    rise = math.tan(math.radians(alt))
+    out = H.copy()
+    if abs(sx) >= abs(sy):
+        n, H2, o2 = w, H.T, out.T                # walk columns: lines along x
+        step, side, d = 1.0 / abs(sx), sx, sy / abs(sx)
+    else:
+        n, H2, o2 = h, H, out
+        step, side, d = 1.0 / abs(sy), sy, sx / abs(sy)
+    m = H2.shape[1]
+    idx = np.arange(m, dtype=np.float64)
+    order = range(n - 2, -1, -1) if side > 0 else range(1, n)
+    prev = (lambda i: i + 1) if side > 0 else (lambda i: i - 1)
+    for i in order:
+        p = o2[prev(i)]
+        q = idx + d
+        ok = (q >= 0) & (q <= m - 1)
+        q0 = np.clip(np.floor(q).astype(int), 0, m - 2)
+        f = np.clip(q - q0, 0.0, 1.0)
+        v = p[q0] * (1 - f) + p[q0 + 1] * f - rise * step
+        o2[i] = np.where(ok, np.maximum(H2[i], v), H2[i])
+    return out
+
+
+SHADOW_OFFSET = 1000.0      # stored in the shadow image above this, so that past the terrain (0) is lit
+
+
+def _shadow_image(terrain, heading, alt):
+    """shadow_heights as a float image, one texel per grid point: (image, w, h)."""
+    import numpy as np
+    w, h = terrain.w, terrain.h
+    z = np.asarray(terrain.heights, dtype=np.float64).reshape(h, w) / terrain.scale
+    sh = shadow_heights(z, heading, alt).astype(np.float32) + SHADOW_OFFSET
+    img = bpy.data.images.new('Terragen air shadow', w, h, alpha=False, float_buffer=True)
+    try:
+        img.colorspace_settings.name = 'Non-Color'
+    except TypeError:
+        pass
+    px = np.empty((h, w, 4), dtype=np.float32)
+    px[..., 0] = px[..., 1] = px[..., 2] = sh
+    px[..., 3] = 1.0
+    img.pixels.foreach_set(px.ravel())
+    img.file_format = 'OPEN_EXR'
+    try:
+        img.pack()
+    except RuntimeError:
+        pass
+    return img, w, h
 
 
 def haze_settings(s, scale):
@@ -892,6 +963,8 @@ HAZE_RAY = True            # haze over the ray that reached the point (Ray Lengt
                           # that is from the water to the land, as the engine's water_reflected_colour has
                           # land_leaf haze it (the camera's haze on the water is added after); False: from the camera
 HAZE_STEPS = True       # the haze's optical depth as the engine marches it (64-unit steps, each at its middle's height)
+AIR_SHADOW = True       # the terrain's shadows in the air (ATSH): the sun's light in the haze, only where it reaches
+AIR_SHADOW_N = 8        # points along the ray at which the shadow is looked up
 
 
 def _stepped_depth(m, d, hc, s, hh):
@@ -943,6 +1016,41 @@ def _ray_distance(T):
     return _sock(T.node('ShaderNodeCameraData').outputs, 'View Distance')
 
 
+def _air_lit(T, haze, geo, psep, d):
+    """How much of the ray to the point runs through air the sun reaches (0 to 1): the engine's
+    haze steps along the ray and, where the air is lower than shadow_heights there (with a grid
+    unit's ramp), leaves out the sun's light.  Here AIR_SHADOW_N points along the ray, weighted
+    by the haze's density at their heights."""
+    img, w, h = haze['shadow']
+    scale = haze['scale']
+    hh = haze['terms'][0][0]
+    isep = T.node('ShaderNodeSeparateXYZ')
+    T.link(geo.outputs['Incoming'], isep.inputs[0])
+    px, py, pz = (T.math('DIVIDE', psep.outputs[i], scale) for i in range(3))     # grid units
+    num = den = None
+    for k in range(AIR_SHADOW_N):
+        t = T.math('MULTIPLY', d, (k + 0.5) / AIR_SHADOW_N)
+        x = T.math('ADD', px, T.math('MULTIPLY', isep.outputs[0], t))
+        y = T.math('ADD', py, T.math('MULTIPLY', isep.outputs[1], t))
+        z = T.math('ADD', pz, T.math('MULTIPLY', isep.outputs[2], t))
+        v = T.node('ShaderNodeCombineXYZ')
+        T.link(T.math('DIVIDE', T.math('ADD', x, 0.5), float(w)), v.inputs[0])
+        T.link(T.math('DIVIDE', T.math('ADD', y, 0.5), float(h)), v.inputs[1])
+        tex = T.node('ShaderNodeTexImage')
+        tex.image = img
+        tex.interpolation = 'Linear'
+        tex.extension = 'CLIP'                       # past the terrain: 0, so lit
+        T.link(v.outputs[0], tex.inputs['Vector'])
+        sc = T.node('ShaderNodeSeparateColor')
+        T.link(tex.outputs['Color'], sc.inputs[0])
+        top = T.math('SUBTRACT', sc.outputs[0], SHADOW_OFFSET)
+        lk = T.math('ADD', T.math('SUBTRACT', z, top), 1.0, clamp=True)
+        wk = T.math('POWER', 2.0, T.math('MINIMUM', T.math('DIVIDE', z, -hh), 30.0))
+        num = T.math('MULTIPLY', lk, wk) if num is None else T.math('MULTIPLY_ADD', lk, wk, num)
+        den = wk if den is None else T.math('ADD', den, wk)
+    return T.math('DIVIDE', num, T.math('MAXIMUM', den, 1e-9))
+
+
 def _haze_nodes(T, haze):
     """The engine's haze between the camera and the shaded point (atmosphere.py), integrated
     along the ray through air that thins with height: per channel, the share of the point's light
@@ -966,9 +1074,11 @@ def _haze_nodes(T, haze):
     M = 256.0 * haze['glow']
     ph = T.math('MULTIPLY', T.math('SUBTRACT', 1.0, T.math('EXPONENT', T.math('DIVIDE', T.math(
         'POWER', T.math('DIVIDE', haze['glow'], ang), haze['glow_power']), -M))), M)
+    lit = _air_lit(T, haze, geo, psep, d) if haze.get('shadow') else None
+    sun_add = haze.get('sun_add') or [(0.0,) * 3] * len(haze['terms'])
     tau, add = [None] * 3, [None] * 3
     acc = lambda a, b: b if a is None else T.math('ADD', a, b)
-    for hh, ext, a0, a1 in haze['terms']:
+    for (hh, ext, a0, a1), sa in zip(haze['terms'], sun_add):
         # optical depth = d (rho(camera) (1 - exp(-x)) / x - 1/64), x = ln2 (h_point - h_camera) / hh
         if HAZE_STEPS:
             od = _stepped_depth(T.math, d, hc, T.math('DIVIDE', rise, T.math('MAXIMUM', d, 1e-6)), hh)
@@ -984,7 +1094,12 @@ def _haze_nodes(T, haze):
             if ext[c]:
                 tau[c] = acc(tau[c], T.math('MULTIPLY', od, ext[c]))
             if a0[c] or a1[c]:
-                q = T.math('MULTIPLY', od, T.math('ADD', T.math('MULTIPLY', ph, a1[c] / LIGHT_K), a0[c] / LIGHT_K))
+                if lit is None:
+                    q = T.math('MULTIPLY', od, T.math('ADD', T.math('MULTIPLY', ph, a1[c] / LIGHT_K), a0[c] / LIGHT_K))
+                else:
+                    # the sun's part only where the air is lit: ph a1 lit + a0 - sa (1 - lit)
+                    sun = T.math('ADD', T.math('MULTIPLY', ph, a1[c] / LIGHT_K), sa[c] / LIGHT_K)
+                    q = T.math('MULTIPLY', od, T.math('ADD', T.math('MULTIPLY', sun, lit), (a0[c] - sa[c]) / LIGHT_K))
                 add[c] = acc(add[c], q)
     trans, light = [], []
     for c in range(3):
@@ -1231,6 +1346,9 @@ def build_water(name, terrain, s, collection, haze=None, pixel_angle=None):
 CLOUD_MESH = 192          # quads across the cloud layer's mesh (it curves with the planet)
 CLOUD_OCTAVES = (1.0, 1.7, 2.89, 4.913)   # the engine's turbulence steps by 1.7 (0x10020b00)
 CLOUD_NOISE_K = 0.676     # Blender's 2D noise, scaled to the engine's Perlin noise (std 0.211)
+CLOUD_MARCH = True        # shade the clouds by the engine's march towards the sun (build_clouds)
+CLOUD_MARCH_N = 6         # ... sampled at this many points
+CLOUD_MARCH_K = 4.0       # ... its shade over the engine's as read (FLIP over four sky views: 4 of 1, 2, 4, 6, 8)
 CLOUD_SHADOW = 1.0        # how much a cloud shades itself from the sun (fitted)
 CLOUD_SLANT = 1.0         # how the self-shading grows as the sun sinks (fitted)
 CLOUD_SUN = 1.0           # sunlight on the clouds, over the engine's (fitted)
@@ -1326,33 +1444,36 @@ def build_clouds(name, terrain, s, collection, haze=None):
         T.link(tex.outputs['Color'], sc.inputs[0])
         return sc.outputs[0]
 
-    # the pattern, linear over each cell's two triangles (split as the terrain's are)
-    i, j = T.math('FLOOR', u), T.math('FLOOR', v)
-    fu, fv = T.math('SUBTRACT', u, i), T.math('SUBTRACT', v, j)
-    i1, j1 = T.math('ADD', i, 1.0), T.math('ADD', j, 1.0)
-    d00, d10, d01, d11 = texel(i, j), texel(i1, j), texel(i, j1), texel(i1, j1)
-    lo = T.math('ADD', d00, T.math('ADD', T.math('MULTIPLY', T.math('SUBTRACT', d10, d00), fu),
-                                    T.math('MULTIPLY', T.math('SUBTRACT', d01, d00), fv)))
-    hi = T.math('ADD', d11, T.math('ADD', T.math('MULTIPLY', T.math('SUBTRACT', d01, d11), T.math('SUBTRACT', 1.0, fu)),
-                                    T.math('MULTIPLY', T.math('SUBTRACT', d10, d11), T.math('SUBTRACT', 1.0, fv))))
-    den = T.mix_f(T.math('GREATER_THAN', T.math('ADD', fu, fv), 1.0), lo, hi)
-    # plus turbulence at twice the cell rate: sum of (|perlin(f p)| - 0.225) / sqrt(f)
-    turb = None
-    for k, f in enumerate(CLOUD_OCTAVES):
-        vec = T.node('ShaderNodeCombineXYZ')
-        T.link(T.math('ADD', T.math('MULTIPLY', u, 2.0 * f), 37.1 * k), vec.inputs[0])
-        T.link(T.math('ADD', T.math('MULTIPLY', v, 2.0 * f), 11.7 * k), vec.inputs[1])
-        nz = T.node('ShaderNodeTexNoise')
-        nz.noise_dimensions = '2D'
-        if hasattr(nz, 'normalize'):
-            nz.normalize = True
-        _sock(nz.inputs, 'Scale').default_value = 1.0
-        _sock(nz.inputs, 'Detail').default_value = 0.0
-        T.link(vec.outputs[0], nz.inputs['Vector'])
-        a = T.math('ABSOLUTE', T.math('MULTIPLY', T.math('SUBTRACT', _sock(nz.outputs, 'Fac', 'Factor'), 0.5), 2.0 * CLOUD_NOISE_K))
-        t = T.math('MULTIPLY', T.math('SUBTRACT', a, 0.225), 1.0 / math.sqrt(f))
-        turb = t if turb is None else T.math('ADD', turb, t)
-    den = T.math('ADD', den, T.math('MULTIPLY', turb, small))
+    def density(u, v, octaves=CLOUD_OCTAVES):
+        # the pattern, linear over each cell's two triangles (split as the terrain's are)
+        i, j = T.math('FLOOR', u), T.math('FLOOR', v)
+        fu, fv = T.math('SUBTRACT', u, i), T.math('SUBTRACT', v, j)
+        i1, j1 = T.math('ADD', i, 1.0), T.math('ADD', j, 1.0)
+        d00, d10, d01, d11 = texel(i, j), texel(i1, j), texel(i, j1), texel(i1, j1)
+        lo = T.math('ADD', d00, T.math('ADD', T.math('MULTIPLY', T.math('SUBTRACT', d10, d00), fu),
+                                        T.math('MULTIPLY', T.math('SUBTRACT', d01, d00), fv)))
+        hi = T.math('ADD', d11, T.math('ADD', T.math('MULTIPLY', T.math('SUBTRACT', d01, d11), T.math('SUBTRACT', 1.0, fu)),
+                                        T.math('MULTIPLY', T.math('SUBTRACT', d10, d11), T.math('SUBTRACT', 1.0, fv))))
+        den = T.mix_f(T.math('GREATER_THAN', T.math('ADD', fu, fv), 1.0), lo, hi)
+        # plus turbulence at twice the cell rate: sum of (|perlin(f p)| - 0.225) / sqrt(f)
+        turb = None
+        for k, f in enumerate(octaves):
+            vec = T.node('ShaderNodeCombineXYZ')
+            T.link(T.math('ADD', T.math('MULTIPLY', u, 2.0 * f), 37.1 * k), vec.inputs[0])
+            T.link(T.math('ADD', T.math('MULTIPLY', v, 2.0 * f), 11.7 * k), vec.inputs[1])
+            nz = T.node('ShaderNodeTexNoise')
+            nz.noise_dimensions = '2D'
+            if hasattr(nz, 'normalize'):
+                nz.normalize = True
+            _sock(nz.inputs, 'Scale').default_value = 1.0
+            _sock(nz.inputs, 'Detail').default_value = 0.0
+            T.link(vec.outputs[0], nz.inputs['Vector'])
+            a = T.math('ABSOLUTE', T.math('MULTIPLY', T.math('SUBTRACT', _sock(nz.outputs, 'Fac', 'Factor'), 0.5), 2.0 * CLOUD_NOISE_K))
+            t = T.math('MULTIPLY', T.math('SUBTRACT', a, 0.225), 1.0 / math.sqrt(f))
+            turb = t if turb is None else T.math('ADD', turb, t)
+        return T.math('ADD', den, T.math('MULTIPLY', turb, small))
+
+    den = density(u, v)
     inside = T.math('MULTIPLY', T.math('MULTIPLY', T.math('GREATER_THAN', u, 0.0), T.math('GREATER_THAN', v, 0.0)),
                     T.math('MULTIPLY', T.math('LESS_THAN', u, n - 0.001), T.math('LESS_THAN', v, n - 0.001)))
     q = T.math('MULTIPLY', T.math('MAXIMUM', T.math('ADD', den, float(c['bias'])), 0.0), inside)
@@ -1362,10 +1483,41 @@ def build_clouds(name, terrain, s, collection, haze=None):
     trans = T.math('EXPONENT', T.math('MULTIPLY', thick, ln99))
     # the sun's light crosses more of the layer the lower it is (normalised to 30 degrees up)
     slant = (0.5 / max(math.sin(math.radians(s['sun_alt'])), 0.05)) ** CLOUD_SLANT
-    sun_t = T.math('EXPONENT', T.math('MULTIPLY', thick, ln99 * 0.25 * CLOUD_SHADOW * slant))
-    # brightest looking towards the sun: 256 (1 - exp(-(1 / angle) ** sqrt(T) / 256))
     geo = T.node('ShaderNodeNewGeometry')
     sd = formats.sun_direction(s['sun_heading'], s['sun_alt'])
+    if CLOUD_MARCH and sd[2] > 0.01:
+        # the engine's flat layer (0x1001d430 with 0x1001d020): from height z0 = -view.z / 8 in a
+        # slab of half thickness q depth / 256, steps of (sun - view) / 8 (cells, sideways) and
+        # sun.z / 8 (up) to depth / 2, summing max(density, 0) where the step is inside the slab,
+        # times contrast / 8; the light through is 0.99 ** (sum * 0.25 / |(sun - view).xy, 1|).
+        # Sampled here at CLOUD_MARCH_N points along that path
+        vsep = T.node('ShaderNodeSeparateXYZ')
+        T.link(geo.outputs['Incoming'], vsep.inputs[0])
+        vx, vy, vz = [T.math('MULTIPLY', vsep.outputs[k], -1.0) for k in range(3)]   # the view
+        half = c['depth'] / 2.0
+        z0 = T.math('MINIMUM', T.math('MAXIMUM', T.math('MULTIPLY', vz, -1.0 / 8.0), -half), half)
+        dz = sd[2] / 8.0
+        steps = T.math('MINIMUM', T.math('CEIL', T.math('DIVIDE', T.math('SUBTRACT', half, z0), dz)), 128.0)
+        ox = T.math('MULTIPLY', T.math('SUBTRACT', sd[0], vx), 1.0 / 8.0)
+        oy = T.math('MULTIPLY', T.math('SUBTRACT', sd[1], vy), 1.0 / 8.0)
+        tot = None
+        K = CLOUD_MARCH_N
+        for k in range(K):
+            jk = T.math('MULTIPLY', steps, (k + 0.5) / K)
+            dk = T.math('ADD', density(T.math('ADD', u, T.math('MULTIPLY', jk, ox)), T.math('ADD', v, T.math('MULTIPLY', jk, oy)),
+                                       CLOUD_OCTAVES[:2]), float(c['bias']))
+            zk = T.math('ABSOLUTE', T.math('ADD', z0, T.math('MULTIPLY', jk, dz)))
+            ins = T.math('LESS_THAN', zk, T.math('MULTIPLY', dk, c['depth'] / 256.0))
+            val = T.math('MULTIPLY', T.math('MAXIMUM', dk, 0.0), ins)
+            tot = val if tot is None else T.math('ADD', tot, val)
+        lenxy = T.math('SQRT', T.math('ADD', T.math('ADD', T.math('MULTIPLY', T.math('MULTIPLY', ox, ox), 64.0),
+                                                     T.math('MULTIPLY', T.math('MULTIPLY', oy, oy), 64.0)), 1.0))
+        tau = T.math('DIVIDE', T.math('MULTIPLY', T.math('MULTIPLY', tot, steps),
+                                      c['contrast'] / 8.0 / K * 0.25 * CLOUD_MARCH_K), lenxy)
+        sun_t = T.math('EXPONENT', T.math('MULTIPLY', tau, ln99))
+    else:
+        sun_t = T.math('EXPONENT', T.math('MULTIPLY', thick, ln99 * 0.25 * CLOUD_SHADOW * slant))
+    # brightest looking towards the sun: 256 (1 - exp(-(1 / angle) ** sqrt(T) / 256))
     dot = T.node('ShaderNodeVectorMath', operation='DOT_PRODUCT')
     T.link(geo.outputs['Incoming'], dot.inputs[0])
     dot.inputs[1].default_value = tuple(-x for x in sd)

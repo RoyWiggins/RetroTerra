@@ -15,8 +15,9 @@ DIFC + UPSC + SDSC), and phase the glow round the sun (0x1001b450).  Heights are
 planet's curve.  sun_colour_at (0x1001a100) reads a table (0x10019b50) built by sending sunlight down
 through the reddening and haze layers, and dims the light below the cloud layer by 1 - CLDS.
 
-Everything here is in grid units and the engine's own light units.  Whatever the engine does with
-the terrain's shadows on the air (ATSH) is left out: the air is taken as lit throughout.
+Everything here is in grid units and the engine's own light units.  The terrain's shadows on the
+air (ATSH) are left out here: the sky is taken as lit throughout.  The haze in front of the land
+takes them into account in build.py (shadow_heights, _air_lit).
 """
 import math
 
