@@ -888,6 +888,9 @@ def haze_settings(s, scale):
     return {'scale': scale, 'parts': (hz, sk)}
 
 
+HAZE_RAY = True            # haze over the ray that reached the point (Ray Length): for land seen in the water
+                          # that is from the water to the land, as the engine's water_reflected_colour has
+                          # land_leaf haze it (the camera's haze on the water is added after); False: from the camera
 HAZE_STEPS = True       # the haze's optical depth as the engine marches it (64-unit steps, each at its middle's height)
 
 
@@ -932,14 +935,21 @@ def _stepped_depth(m, d, hc, s, hh):
 STEP_LEN = 64.0
 
 
+def _ray_distance(T):
+    """How far the ray that reached the point came: from the camera, or (HAZE_RAY) from the
+    water it was reflected off."""
+    if HAZE_RAY:
+        return T.node('ShaderNodeLightPath').outputs['Ray Length']
+    return _sock(T.node('ShaderNodeCameraData').outputs, 'View Distance')
+
+
 def _haze_nodes(T, haze):
     """The engine's haze between the camera and the shaded point (atmosphere.py), integrated
     along the ray through air that thins with height: per channel, the share of the point's light
     that gets through (trans) and the light added on the way (add, in Blender's units)."""
     scale = haze['scale']
-    cam = T.node('ShaderNodeCameraData')
+    d = T.math('DIVIDE', _ray_distance(T), scale)            # grid units
     geo = T.node('ShaderNodeNewGeometry')
-    d = T.math('DIVIDE', _sock(cam.outputs, 'View Distance'), scale)            # grid units
     psep = T.node('ShaderNodeSeparateXYZ')
     T.link(geo.outputs['Position'], psep.inputs[0])
     isep = T.node('ShaderNodeSeparateXYZ')
@@ -1025,9 +1035,8 @@ def _hazed(T, shader, haze, H=None):
         T.link(em.outputs[0], mix.inputs[2])
         return mix.outputs[0]
     scale = haze['scale']
-    cam = T.node('ShaderNodeCameraData')
+    d = T.math('DIVIDE', _ray_distance(T), scale)            # grid units
     geo = T.node('ShaderNodeNewGeometry')
-    d = T.math('DIVIDE', _sock(cam.outputs, 'View Distance'), scale)            # grid units
     psep = T.node('ShaderNodeSeparateXYZ')
     T.link(geo.outputs['Position'], psep.inputs[0])
     isep = T.node('ShaderNodeSeparateXYZ')
@@ -1079,7 +1088,11 @@ WATER_ENGINE = True        # the engine's water (water_sample); False: a plain g
 WATER_THROUGH_K = 0.0      # the light through the surface, over the engine's lit water colour (FLIP: the
                            # engine's water shows almost none of it; its bottom is far down and dark)
 WATER_WAVE_K = 1.0         # the waves' height, over the engine's (fitted)
+REFL_SKY_DIM = True       # dim the sky the water reflects as the sky's light on the ground; the engine's
+                          # water_reflected_colour takes the sky pixel itself (0x1001d430)
 WATER_SKY = 'camera'       # the sky the water reflects (sky_texture's mode)
+WATER_PULL = True          # reflect about the normal pulled to the eye, as the engine does (see build_water)
+WATER_FILTER = 0.1         # the bump's finite difference, in pixels (Blender's default 0.1)
 WATER_DETAIL = 4.0         # the micropolygon whose half the finest waves reach, in pixels (FLIP)
 
 
@@ -1139,6 +1152,8 @@ def build_water(name, terrain, s, collection, haze=None, pixel_angle=None):
     bump = T.node('ShaderNodeBump', (200, -300))
     _sock(bump.inputs, 'Distance').default_value = 1.0
     _sock(bump.inputs, 'Strength').default_value = 1.0
+    if 'Filter Width' in bump.inputs:
+        bump.inputs['Filter Width'].default_value = WATER_FILTER
     T.link(T.math('MULTIPLY', waves, -amp * ws * WATER_WAVE_K), _sock(bump.inputs, 'Height'))
     nrm = bump.outputs[0]
     geo = T.node('ShaderNodeNewGeometry', (-200, 300))
@@ -1169,7 +1184,29 @@ def build_water(name, terrain, s, collection, haze=None, pixel_angle=None):
     for axis in 'XYZ':
         T.link(refl, rc.inputs[axis])
     T.link(tint(T, rc.outputs[0], HZ) if HZ else rc.outputs[0], gl.inputs['Color'])
-    T.link(nrm, gl.inputs['Normal'])
+    if WATER_PULL:
+        # the engine reflects about the normal pulled towards the eye: the ray is 2 c n - (to eye),
+        # turned up if it points down (water_sample), so far water shows what lies higher up than a
+        # mirror would.  The Glossy BSDF mirrors, so give it the normal halfway between that ray
+        # and the eye
+        def vm(op, a, b=None, sc=None):
+            n_ = T.node('ShaderNodeVectorMath', operation=op)
+            T.link(a, n_.inputs[0])
+            if b is not None:
+                T.link(b, n_.inputs[1])
+            if sc is not None:
+                T.link(sc, _sock(n_.inputs, 'Scale'))
+            return n_.outputs[0]
+        rd = vm('SUBTRACT', vm('SCALE', nrm, sc=T.math('MULTIPLY', c, 2.0)), geo.outputs['Incoming'])
+        rs = T.node('ShaderNodeSeparateXYZ')
+        T.link(rd, rs.inputs[0])
+        rcz = T.node('ShaderNodeCombineXYZ')
+        T.link(rs.outputs[0], rcz.inputs[0]); T.link(rs.outputs[1], rcz.inputs[1])
+        T.link(T.math('ABSOLUTE', rs.outputs[2]), rcz.inputs[2])
+        half = vm('NORMALIZE', vm('ADD', vm('NORMALIZE', rcz.outputs[0]), geo.outputs['Incoming']))
+        T.link(half, gl.inputs['Normal'])
+    else:
+        T.link(nrm, gl.inputs['Normal'])
     # through: the water's colour, lit like land (sun and sky), on (1 - F) of the light
     through = T.node('ShaderNodeVectorMath', operation='SCALE')
     through.inputs[0].default_value = tuple(k * WATER_THROUGH_K for k in wcol)
@@ -1529,7 +1566,7 @@ def build_world(name, s, style='TERRAGEN', sun_obj=None, strength=1.0, terrain=N
     if ENGINE_ATMOSPHERE and terrain is not None and WATER_SKY != 'camera':
         refl_sky = sky_texture(T, name, s, terrain, mode=WATER_SKY)
     T.link(refl_sky, vm.inputs[0])
-    vm.inputs[1].default_value = tuple(SKY_AMBIENT * k for k in dim)
+    vm.inputs[1].default_value = tuple(SKY_AMBIENT * k for k in dim) if REFL_SKY_DIM else (1.0, 1.0, 1.0)
     refl = vm.outputs[0]
     if WATER_ENGINE and sun_obj is not None:
         # the sun's glint on the water (sun_glint, 0x10034f90), added to what reflected rays see:
