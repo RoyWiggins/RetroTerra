@@ -79,12 +79,23 @@ The light was fitted to the engine's own renders (run headless through the WebAs
   triangles split from each cell's (x+1, y) corner to its (x, y+1) corner. The importer splits its
   mesh the same way and reads that slope from a copy of the heights stored as a float image, so
   it bends smoothly across triangle edges instead of jumping.
-- **Rock grain:** the engine's bumps are octaves from 4 grid units down to the pixel, each the
-  slope of one noise, read at each cube's position on the ground. Cubes above one another on a
-  cliff share them, so the grain runs down the face in thin light and dark streaks, strongest
-  with the sun across the face. They tilt the shading normal at 0.7 of their slope test strength,
-  which scored best. Much of this follows the web preview's shader and the engine's own code
-  (shade_point, surface_shade, layer_bumps and layer_coverage), checked against its renders.
+- **Rock grain:** ported from the engine's bumps (layer_bumps, 0x10025D70). They are octaves
+  of the slope of the engine's own noise table, from 4 grid units across down to the pixel, each
+  twice as fine (level l at 2^(l−4) cycles per grid unit), starting from the base layer's bump
+  origin; the coarsest two come in at 0.2 and 0.6 of their strength, as the engine blends them.
+  The slope is read exactly from a second table of the noise's differences, two lookups a level.
+  Each layer's bump strength also varies over the ground, as the engine's does, with its noise
+  sum at the layer's bump origin (the surface's variation setting). The bumps are read at each
+  cube's position on the ground, so cubes above one another on a cliff share them and the grain
+  runs down the face in thin light and dark streaks, strongest with the sun across the face. They
+  tilt the shading normal at 0.7 of their slope test strength, which scored best. A point by point
+  check against the engine matched the pattern only in part (the engine's shading reads a much
+  weaker slope than a straight port gives), so the strengths stay as fitted to its renders. Much
+  of this follows the web preview's shader and the engine's own code (shade_point, surface_shade,
+  layer_bumps and layer_coverage).
+- **Building speed:** Blender's time to add a node grows with the size of its tree, so the noise
+  and bump octaves are built in node groups of their own; an import that took two and a half
+  minutes now takes half a minute.
 - **Water:** ported from the engine's water code (0x10035020). Its waves are octaves of folded
   noise, each 1.7 times finer and weaker, down to about the pixel. How much it reflects goes as
   (1 − cos)² of the angle to the eye, with the wave normals pulled towards the eye as the engine
@@ -107,17 +118,17 @@ The light was fitted to the engine's own renders (run headless through the WebAs
 
 Scored with NVIDIA's FLIP (0 is identical) at 320 × 240 against the engine:
 
-| View | Start | Sun, sky, haze | Cliffs | Engine's slope and coverage | Clouds | Engine's atmosphere | Water, light paths | Cover noise | Engine's noise |
+| View | Start | Sun, sky, haze | Cliffs | Engine's slope and coverage | Clouds | Engine's atmosphere | Water, light paths | Cover noise | Engine's noise | Engine's bumps |
 |---|---|---|---|---|---|---|---|---|---|---|
-| Snowy islands, `Standard_average` | 0.511 | 0.374 | 0.365 | 0.372 | 0.358 | 0.263 | 0.238 | 0.222 | 0.194 |
-| Cliff face, `Standard_average` | 0.533 | 0.355 | 0.322 | 0.311 | 0.283 | 0.244 | 0.246 | 0.227 | 0.236 |
-| Sand and grass by water, `Clear_average` | 0.320 | 0.289 | 0.287 | 0.288 | 0.288 | 0.148 | 0.125 | 0.138 | 0.135 |
-| Desert from above, `Dense_average` | 0.547 | 0.331 | 0.326 | 0.327 | 0.323 | 0.268 | 0.266 | 0.183 | 0.147 |
-| Close cliff 1, `GrassAndSnow2` |  | 0.328 | 0.289 | 0.283 | 0.238 | 0.199 | 0.204 | 0.191 | 0.181 |
-| Close cliff 2, `GrassAndSnow2` |  | 0.277 | 0.256 | 0.249 | 0.238 | 0.186 | 0.186 | 0.179 | 0.181 |
-| Close cliff 3, `GrassAndSnow2` |  | 0.289 | 0.251 | 0.245 | 0.244 | 0.203 | 0.202 | 0.194 | 0.196 |
-| Close cliff 4, `GrassAndSand2`, `Clear_average` |  | 0.315 | 0.313 | 0.312 | 0.290 | 0.245 | 0.216 | 0.209 | 0.207 |
-| Mean of all eight |  | 0.320 | 0.301 | 0.298 | 0.283 | 0.220 | 0.210 | 0.193 | 0.185 |
+| Snowy islands, `Standard_average` | 0.511 | 0.374 | 0.365 | 0.372 | 0.358 | 0.263 | 0.238 | 0.222 | 0.194 | 0.185 |
+| Cliff face, `Standard_average` | 0.533 | 0.355 | 0.322 | 0.311 | 0.283 | 0.244 | 0.246 | 0.227 | 0.236 | 0.196 |
+| Sand and grass by water, `Clear_average` | 0.320 | 0.289 | 0.287 | 0.288 | 0.288 | 0.148 | 0.125 | 0.138 | 0.135 | 0.131 |
+| Desert from above, `Dense_average` | 0.547 | 0.331 | 0.326 | 0.327 | 0.323 | 0.268 | 0.266 | 0.183 | 0.147 | 0.139 |
+| Close cliff 1, `GrassAndSnow2` |  | 0.328 | 0.289 | 0.283 | 0.238 | 0.199 | 0.204 | 0.191 | 0.181 | 0.179 |
+| Close cliff 2, `GrassAndSnow2` |  | 0.277 | 0.256 | 0.249 | 0.238 | 0.186 | 0.186 | 0.179 | 0.181 | 0.150 |
+| Close cliff 3, `GrassAndSnow2` |  | 0.289 | 0.251 | 0.245 | 0.244 | 0.203 | 0.202 | 0.194 | 0.196 | 0.170 |
+| Close cliff 4, `GrassAndSand2`, `Clear_average` |  | 0.315 | 0.313 | 0.312 | 0.290 | 0.245 | 0.216 | 0.209 | 0.207 | 0.153 |
+| Mean of all eight |  | 0.320 | 0.301 | 0.298 | 0.283 | 0.220 | 0.210 | 0.193 | 0.185 | 0.163 |
 
 In the engine's slope and coverage column the snowy islands view got a little worse: its nearest
 slope comes out snowier than the engine's, which puts grass there. Most views show some sky, so
@@ -127,13 +138,13 @@ fitted tint) were then set by FLIP over all thirteen views.
 
 Five more views look up into the sky (from the snowy islands' camera):
 
-| View | No clouds | Clouds | Engine's atmosphere | Water, light paths | Cover noise | Engine's noise |
-|---|---|---|---|---|---|---|
-| Looking up, `Standard_average` | 0.267 | 0.252 | 0.128 | 0.118 | 0.118 | 0.102 |
-| Towards a low sun, `Standard_average` | 0.346 | 0.336 | 0.193 | 0.174 | 0.176 | 0.167 |
-| Looking up, `Clear_average` | 0.277 | 0.275 | 0.119 | 0.105 | 0.102 | 0.090 |
-| Low sun, `Sunset` | 0.565 | 0.531 | 0.301 | 0.291 | 0.295 | 0.290 |
-| `Overcast` | 0.665 | 0.779 | 0.268 | 0.254 | 0.258 | 0.251 |
+| View | No clouds | Clouds | Engine's atmosphere | Water, light paths | Cover noise | Engine's noise | Engine's bumps |
+|---|---|---|---|---|---|---|---|
+| Looking up, `Standard_average` | 0.267 | 0.252 | 0.128 | 0.118 | 0.118 | 0.102 | 0.098 |
+| Towards a low sun, `Standard_average` | 0.346 | 0.336 | 0.193 | 0.174 | 0.176 | 0.167 | 0.160 |
+| Looking up, `Clear_average` | 0.277 | 0.275 | 0.119 | 0.105 | 0.102 | 0.090 | 0.088 |
+| Low sun, `Sunset` | 0.565 | 0.531 | 0.301 | 0.291 | 0.295 | 0.290 | 0.288 |
+| `Overcast` | 0.665 | 0.779 | 0.268 | 0.254 | 0.258 | 0.251 | 0.250 |
 
 What is left under `Overcast` is mostly the clouds, brighter and more contrasting than the engine's
 flat grey; under `Sunset`, the clouds' colours and the water. Over all thirteen views the mean
@@ -144,25 +155,25 @@ grass view got a little worse, 0.125 to 0.138.
 Sixteen more views on two other terrains the engine made (`sample_s21` and `sample_s99`), with five
 surfaces and twelve atmospheres, scored the same way:
 
-| View | Before the engine's noise | Engine's noise |
-|---|---|---|
-| Terrain 2, `GrassAndSnow2`, `Standard_average` | 0.337 | 0.325 |
-| Terrain 2, `RedDesert2`, `Dense_average` | 0.134 | 0.112 |
-| Terrain 2, `GrassAndSand2`, `Blue_average` | 0.148 | 0.150 |
-| Terrain 2, `MartianPlain2`, `Mars6_average` | 0.143 | 0.115 |
-| Terrain 2, `DesertAndGrass`, `Clear_distant` | 0.214 | 0.217 |
-| Terrain 2, `GrassAndSnow2`, `Sunset2` | 0.220 | 0.221 |
-| Terrain 2, `GrassAndSand2`, `Standard_close` | 0.207 | 0.203 |
-| Terrain 2, `GrassAndSnow2`, `LowMist` | 0.339 | 0.329 |
-| Terrain 3, `RedDesert2`, `Standard_distant` | 0.200 | 0.169 |
-| Terrain 3, `GrassAndSnow2`, `Clear_average` | 0.188 | 0.209 |
-| Terrain 3, `DesertAndGrass`, `Dense_close` | 0.218 | 0.215 |
-| Terrain 3, `MartianPlain2`, `Mars6_close` | 0.250 | 0.240 |
-| Terrain 3, `GrassAndSand2`, `Clear_close` | 0.282 | 0.263 |
-| Terrain 3, `DesertAndGrass`, `Blue_close` | 0.306 | 0.255 |
-| Terrain 3, `GrassAndSnow2`, `Overcast` | 0.280 | 0.271 |
-| Terrain 3, `GrassAndSnow2`, `Blue_distant` | 0.186 | 0.180 |
-| Mean of all 29 views | 0.212 | 0.202 |
+| View | Before the engine's noise | Engine's noise | Engine's bumps |
+|---|---|---|---|
+| Terrain 2, `GrassAndSnow2`, `Standard_average` | 0.337 | 0.325 | 0.302 |
+| Terrain 2, `RedDesert2`, `Dense_average` | 0.134 | 0.112 | 0.109 |
+| Terrain 2, `GrassAndSand2`, `Blue_average` | 0.148 | 0.150 | 0.138 |
+| Terrain 2, `MartianPlain2`, `Mars6_average` | 0.143 | 0.115 | 0.110 |
+| Terrain 2, `DesertAndGrass`, `Clear_distant` | 0.214 | 0.217 | 0.189 |
+| Terrain 2, `GrassAndSnow2`, `Sunset2` | 0.220 | 0.221 | 0.221 |
+| Terrain 2, `GrassAndSand2`, `Standard_close` | 0.207 | 0.203 | 0.142 |
+| Terrain 2, `GrassAndSnow2`, `LowMist` | 0.339 | 0.329 | 0.320 |
+| Terrain 3, `RedDesert2`, `Standard_distant` | 0.200 | 0.169 | 0.139 |
+| Terrain 3, `GrassAndSnow2`, `Clear_average` | 0.188 | 0.209 | 0.202 |
+| Terrain 3, `DesertAndGrass`, `Dense_close` | 0.218 | 0.215 | 0.214 |
+| Terrain 3, `MartianPlain2`, `Mars6_close` | 0.250 | 0.240 | 0.234 |
+| Terrain 3, `GrassAndSand2`, `Clear_close` | 0.282 | 0.263 | 0.232 |
+| Terrain 3, `DesertAndGrass`, `Blue_close` | 0.306 | 0.255 | 0.185 |
+| Terrain 3, `GrassAndSnow2`, `Overcast` | 0.280 | 0.271 | 0.271 |
+| Terrain 3, `GrassAndSnow2`, `Blue_distant` | 0.186 | 0.180 | 0.178 |
+| Mean of all 29 views | 0.212 | 0.202 | 0.185 |
 
 The engine's noise and the smaller bump share in the slope tests took the mean of all 29 views from
 0.212 to 0.202, 22 of them better. The desert and grass on terrain 3 under `Blue_close` gained
@@ -170,6 +181,11 @@ most (0.306 to 0.255), then the desert from above (0.189 to 0.147) and the snowy
 worst loss is terrain 3 with snow under `Clear_average` (0.188 to 0.209); the other six that got
 worse moved by 0.003 or less. (The "before" scores here mask the black the engine draws past the
 terrain's edge, so they differ a little from the column above.)
+
+The engine's bumps then took the mean of all 29 views from 0.202 to 0.185, 28 of them better and
+one level. Close views of rock gained most: terrain 3 with desert and grass under `Blue_close`
+(0.255 to 0.185), terrain 2 with sand under `Standard_close` (0.203 to 0.142), close cliff 4
+(0.207 to 0.153) and the cliff face (0.236 to 0.196). Views that are mostly sky moved by less than 0.01.
 
 Where the rest of the difference lies, by part of the picture: the near ground is the largest
 share in every view that shows it (0.11 to 0.23 of the score), then the water (0.03 to 0.08),
@@ -196,9 +212,7 @@ Not done or not checked:
   more grass than the engine's. (Close to the camera the engine adds no height detail: it shades
   the same flat triangles, subdivided only to draw them.)
 - Far water is a little brighter and greyer than the engine's, whose reflection is bluer.
-- The engine's bumps use the same noise table as its cover, at a quarter of the frequency Blender
-  uses now (read from its code, not tested). Porting them is the next step for cliff texture and
-  the slope tests.
+- The engine's bumps only partly match point by point (see Rock grain).
 
 ## Tests
 

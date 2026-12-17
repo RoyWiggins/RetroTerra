@@ -128,6 +128,13 @@ class SceneTests(unittest.TestCase):
         self.assertEqual(layers[0].origin[:2], (21003.0, 31621.0))
         self.assertEqual(len({L.origin for L in layers}), len(layers))
 
+    def test_bump_settings(self):
+        # each layer's bumps have their own origin and strength variation (TERM/BMTX/SETT)
+        layers = formats.read_srf(os.path.join(DIST, 'GrassAndSnow2.srf'))
+        self.assertEqual(layers[0].bump_origin, (14364.0, 3331.0))
+        self.assertEqual(len({L.bump_origin for L in layers}), len(layers))
+        self.assertTrue(all(L.bump_vari == 0.5 and L.bump_isol == 0.0 and not L.bump_nega for L in layers))
+
     def test_defaults(self):
         s = formats.scene_settings(self.ter, None, None)
         self.assertAlmostEqual(s['zoom'], math.sqrt(2), places=4)

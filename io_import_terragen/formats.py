@@ -193,6 +193,10 @@ class Layer:
         self.mter = 0.8 if parent < 0 else 0.3   # how much the bump follows the terrain's roughness
         self.variation = 1.0              # DENS/VARI: strength of the coverage noise
         self.origin = (0.0, 0.0, 0.0)     # DENS noise origin (offsets this layer's noise)
+        self.bump_origin = (0.0, 0.0)     # TERM/BMTX/SETT origin of the bump noise
+        self.bump_vari = 0.0              # TERM/BMTX/SETT VARI: how much the bumps' strength varies
+        self.bump_isol = 0.0              # TERM/BMTX/SETT ISOL: a second such variation
+        self.bump_nega = False            # TERM/BMTX/SETT NEGA: bumps turned inside out
 
     def __repr__(self):
         return 'Layer(%r, parent=%d, colour=%s, cov=%.3g)' % (self.name, self.parent,
@@ -225,6 +229,8 @@ def read_srf(path_or_bytes, max_layers=None):
                     f[tag] = (d, n, path)       # the shallowest copy of a tag wins
                 if tag == 'ORIG' and path.startswith('DENS') and 'DENS_ORIG' not in f:
                     f['DENS_ORIG'] = (d, n, path)   # the coverage noise's own origin, not the bumps'
+                if path == 'TERM/BMTX/SETT/' and tag in ('ORIG', 'VARI', 'ISOL', 'NEGA') and 'BM_' + tag not in f:
+                    f['BM_' + tag] = (d, n, path)   # the bump noise's own settings
         scan(o, end, False, '')
 
         def fl(tag, i=0):
@@ -248,6 +254,11 @@ def read_srf(path_or_bytes, max_layers=None):
             L.variation = fl('VARI')
         if 'DENS_ORIG' in f:
             L.origin = (fl('DENS_ORIG'), fl('DENS_ORIG', 1), fl('DENS_ORIG', 2))
+        if 'BM_ORIG' in f:
+            L.bump_origin = (fl('BM_ORIG'), fl('BM_ORIG', 1))
+        L.bump_vari = fl('BM_VARI')
+        L.bump_isol = fl('BM_ISOL')
+        L.bump_nega = fl('BM_NEGA') != 0.0
 
         def lim(e, l, fz):
             if e not in f:

@@ -78,6 +78,11 @@ BUMP_EPS = 0.15                     # step for its slope, in the noise's own uni
 BUMP_SLOPE = 0.15                   # fine bumps' growth with slope (gpu3d.js 0.15; scored best with the rest)
 SHADE_TRI = 1.0                     # the same for the shading normal (with ENGINE_GRAD, 1 scores best)
 BUMP_SHADE = 0.7                    # the bumps' tilt of the shading normal, times the slope test's (FLIP)
+# The engine's own bumps (layer_bumps, 0x10025d70): each level is the slope of the same value-noise
+# table as the cover, by differences 0.005 either side, at 2^(l-4) cycles per grid unit from the
+# layer's bump origin; the strength varies over the ground with a sum of that noise.
+ENGINE_BUMPS = True
+BUMP_FBM_OCTAVES = 12               # octaves of the noise sum that varies each layer's bump strength
 FINE_W = 0.9                        # share of the coverage noise's spread that changes cube to cube
 TWO_PASS = True                     # surface_shade's second, finer coverage test (breaks up snow edges)
 ENGINE_GRAD = True                  # slope as the engine's shade_point measures it, from a height texture
@@ -115,6 +120,44 @@ class _Tree:
 
     def link(self, a, b):
         self.t.links.new(a, b)
+
+    def group(self, gname, inputs):
+        """A new node group to build in, for a large piece of a tree: Blender's time to add a
+        node or link grows with the size of the tree, so a big shader builds far faster in
+        pieces.  inputs are (name, 'FLOAT' or 'VECTOR', socket in this tree); inside, G.inp
+        holds them by name.  G.finish(outputs) adds the group here and returns its outputs."""
+        ng = bpy.data.node_groups.new(gname, 'ShaderNodeTree')
+        kinds = {'FLOAT': 'NodeSocketFloat', 'VECTOR': 'NodeSocketVector'}
+        for nm, kind, _ in inputs:
+            if hasattr(ng, 'interface'):
+                ng.interface.new_socket(nm, in_out='INPUT', socket_type=kinds[kind])
+            else:
+                ng.inputs.new(kinds[kind], nm)
+        G = _Tree(ng)
+        G.parent, G.ng, G.inputs_from = self, ng, inputs
+        gin = G.node('NodeGroupInput')
+        G.inp = {nm: gin.outputs[nm] for nm, _, _ in inputs}
+        return G
+
+    def finish(self, outputs):
+        """Close a group from group(): outputs are (name, socket inside); returns the group
+        node's outputs in the parent tree, by name."""
+        ng = self.ng
+        for nm, sk in outputs:
+            kind = 'NodeSocketVector' if sk.type == 'VECTOR' else 'NodeSocketFloat'
+            if hasattr(ng, 'interface'):
+                ng.interface.new_socket(nm, in_out='OUTPUT', socket_type=kind)
+            else:
+                ng.outputs.new(kind, nm)
+        gout = self.node('NodeGroupOutput')
+        for nm, sk in outputs:
+            self.link(sk, gout.inputs[nm])
+        P = self.parent
+        gn = P.node('ShaderNodeGroup')
+        gn.node_tree = ng
+        for nm, _, src in self.inputs_from:
+            P.link(src, gn.inputs[nm])
+        return {nm: gn.outputs[nm] for nm, _ in outputs}
 
     def val(self, x, loc=None):
         """A socket for x: a socket passes through, a number becomes a Value node."""
@@ -288,6 +331,35 @@ def _engine_gradient(T, img, terrain, gx, gy):
     return T.math('MULTIPLY', dx, inv), T.math('MULTIPLY', dy, inv)
 
 
+def _noise_slope_image():
+    """The noise table's differences, for the exact slope of the engine's value noise:
+    R = table[j][i+1] - table[j][i], G = table[j+1][i] - table[j][i] (wrapping), B = table[j][i]."""
+    import numpy as np
+    img = bpy.data.images.get('Terragen noise slope')
+    if img is not None and tuple(img.size) == (128, 128):
+        return img
+    src = _noise_table_image()
+    t = np.empty(128 * 128 * 4, np.float32)
+    src.pixels.foreach_get(t)
+    t = t.reshape(128, 128, 4)[..., 0]
+    img = bpy.data.images.new('Terragen noise slope', 128, 128, alpha=False, float_buffer=True)
+    try:
+        img.colorspace_settings.name = 'Non-Color'
+    except TypeError:
+        pass
+    px = np.empty((128, 128, 4), np.float32)
+    px[..., 0] = np.roll(t, -1, axis=1) - t
+    px[..., 1] = np.roll(t, -1, axis=0) - t
+    px[..., 2] = t
+    px[..., 3] = 1.0
+    img.pixels.foreach_set(px.ravel())
+    img.file_format = 'OPEN_EXR'
+    try:
+        img.pack()
+    except RuntimeError:
+        pass
+    return img
+
 def _noise_table_image():
     """The engine's value-noise table as a 128 x 128 float image (texel (i, j) = table[j][i])."""
     import numpy as np
@@ -383,11 +455,15 @@ def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, h
     tsize = float(max(terrain.w, terrain.h) - 1)
 
     def engine_noise(origin, fpv):
-        """The engine's coverage noise sum at the cube centre, octaves faded out as it does."""
+        """The engine's coverage noise sum at the cube centre, octaves faded out as it does
+        (built in a node group of its own: Blender's time to add a node grows with the tree)."""
+        ins = [('grid', 'VECTOR', grid.outputs[0])] + ([('fp', 'FLOAT', fpv)] if fpv is not None else [])
+        G = T.group(name + ' cover noise', ins)
+        fpv = G.inp.get('fp')
         img = _noise_table_image()
-        sepg = T.node('ShaderNodeSeparateXYZ')
-        T.link(grid.outputs[0], sepg.inputs[0])
-        lv = T.math('LOGARITHM', T.math('DIVIDE', tsize, T.math('MAXIMUM', fpv, 1e-6)), 2.0) if fpv is not None else None
+        sepg = G.node('ShaderNodeSeparateXYZ')
+        G.link(G.inp['grid'], sepg.inputs[0])
+        lv = G.math('LOGARITHM', G.math('DIVIDE', tsize, G.math('MAXIMUM', fpv, 1e-6)), 2.0) if fpv is not None else None
         total = None
         for k in range(16):
             if lv is None and k > 10:
@@ -396,27 +472,77 @@ def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, h
             uv = []
             for a in range(2):
                 o = (math.floor(origin[a]) % 128) * f % 128 + (origin[a] - math.floor(origin[a])) * f
-                u = T.math('ADD', T.math('MULTIPLY', sepg.outputs[a], f / tsize), o % 128.0)
-                u = T.math('WRAP', u, 128.0, 0.0)
-                iu = T.math('FLOOR', u)
-                fu = T.math('SUBTRACT', u, iu)
-                sm = T.math('MULTIPLY', T.math('MULTIPLY', fu, fu), T.math('SUBTRACT', 3.0, T.math('MULTIPLY', fu, 2.0)))
-                # a linear lookup at the smoothstepped position is the engine's smoothstep blend
-                uv.append(T.math('DIVIDE', T.math('ADD', T.math('ADD', iu, sm), 0.5), 128.0))
-            cmb = T.node('ShaderNodeCombineXYZ')
-            T.link(uv[0], cmb.inputs[0]); T.link(uv[1], cmb.inputs[1])
-            tex = T.node('ShaderNodeTexImage')
-            tex.image = img; tex.interpolation = 'Linear'; tex.extension = 'REPEAT'
-            T.link(cmb.outputs[0], tex.inputs['Vector'])
-            v = _sock(tex.outputs, 'Color')
-            bw = T.node('ShaderNodeSeparateColor') if 'ShaderNodeSeparateColor' in dir(bpy.types) else T.node('ShaderNodeSeparateRGB')
-            T.link(v, bw.inputs[0])
-            v = bw.outputs[0]
+                u = G.math('WRAP', G.math('MULTIPLY_ADD', sepg.outputs[a], f / tsize, o % 128.0), 128.0, 0.0)
+                iu, sm, _ = axis(G, u)
+                uv.append(G.math('ADD', iu, sm))
+            v = lookup(G, img, uv[0], uv[1], 0)
             if lv is not None:
-                w = T.math('MINIMUM', T.math('MAXIMUM', T.math('ADD', T.math('MULTIPLY', T.math('SUBTRACT', lv, float(k)), 0.5), 0.4), 0.0), 1.0)
-                v = T.math('MULTIPLY', v, w)
-            total = v if total is None else T.math('ADD', total, v)
-        return total
+                w = G.math('MINIMUM', G.math('MAXIMUM', G.math('ADD', G.math('MULTIPLY', G.math('SUBTRACT', lv, float(k)), 0.5), 0.4), 0.0), 1.0)
+                v = G.math('MULTIPLY', v, w)
+            total = v if total is None else G.math('ADD', total, v)
+        return G.finish([('n', total)])['n']
+
+    def axis(G, u):
+        """for a table coordinate u (already wrapped): its cell, smoothstep and the smoothstep's slope"""
+        iu = G.math('FLOOR', u)
+        fu = G.math('SUBTRACT', u, iu)
+        f2 = G.math('MULTIPLY', fu, fu)
+        sm = G.math('MULTIPLY', f2, G.math('MULTIPLY_ADD', fu, -2.0, 3.0))
+        dsm = G.math('MULTIPLY', G.math('SUBTRACT', fu, f2), 6.0)
+        return iu, sm, dsm
+
+    def lookup(G, img, a, b, chan):
+        """channel chan of img, Linear and wrapping, at table coordinates a, b (sockets); a linear
+        lookup at a smoothstepped position is the engine's smoothstep blend"""
+        cmb = G.node('ShaderNodeCombineXYZ')
+        G.link(G.math('MULTIPLY_ADD', a, 1.0 / 128.0, 0.5 / 128.0), cmb.inputs[0])
+        G.link(G.math('MULTIPLY_ADD', b, 1.0 / 128.0, 0.5 / 128.0), cmb.inputs[1])
+        tex = G.node('ShaderNodeTexImage')
+        tex.image = img; tex.interpolation = 'Linear'; tex.extension = 'REPEAT'
+        G.link(cmb.outputs[0], tex.inputs['Vector'])
+        bw = G.node('ShaderNodeSeparateColor') if 'ShaderNodeSeparateColor' in dir(bpy.types) else G.node('ShaderNodeSeparateRGB')
+        G.link(_sock(tex.outputs, 'Color'), bw.inputs[0])
+        return bw.outputs[chan]
+
+    def tbl(G, ux, uy):
+        """the engine's value noise at table coordinates (sockets, already wrapped)"""
+        ix, sx_, _ = axis(G, ux)
+        iy, sy_, _ = axis(G, uy)
+        return lookup(G, _noise_table_image(), G.math('ADD', ix, sx_), G.math('ADD', iy, sy_), 0)
+
+    def tbl_slope(G, ux, uy):
+        """the exact slope (d/dx, d/dy) of the engine's value noise, from the difference table:
+        along x the cell's x difference blended across y by its smoothstep, times the
+        smoothstep's slope, and the same along y"""
+        img = _noise_slope_image()
+        ix, sx_, dx_ = axis(G, ux)
+        iy, sy_, dy_ = axis(G, uy)
+        ddx = lookup(G, img, ix, G.math('ADD', iy, sy_), 0)
+        ddy = lookup(G, img, G.math('ADD', ix, sx_), iy, 1)
+        return G.math('MULTIPLY', ddx, dx_), G.math('MULTIPLY', ddy, dy_)
+
+    def table_coord(G, gs, a, f, off):
+        """grid coordinate a (0 x, 1 y; gs its separated sockets) times f plus off, wrapped into
+        the table (off folded first, so large origins keep their precision)"""
+        o = (off * f) % 128.0
+        return G.math('WRAP', G.math('MULTIPLY_ADD', gs.outputs[a], f, o), 128.0, 0.0)
+
+    def bump_fbm(origin, fpv):
+        """value_fbm at the cube: octaves 0 .. floor(log2(1/fp) + 0.01) of the table, gain 1"""
+        ins = [('grid', 'VECTOR', grid.outputs[0])] + ([('fp', 'FLOAT', fpv)] if fpv is not None else [])
+        G = T.group(name + ' bump strength noise', ins)
+        fpv = G.inp.get('fp')
+        gs = G.node('ShaderNodeSeparateXYZ')
+        G.link(G.inp['grid'], gs.inputs[0])
+        n = None if fpv is None else G.math('FLOOR', G.math('ADD', G.math('LOGARITHM', G.math('DIVIDE', 1.0, G.math('MAXIMUM', fpv, 1e-4)), 2.0), 0.01))
+        total = None
+        for k in range(BUMP_FBM_OCTAVES if fpv is not None else min(5, BUMP_FBM_OCTAVES)):
+            f = 2.0 ** k
+            v = tbl(G, table_coord(G, gs, 0, f, origin[0]), table_coord(G, gs, 1, f, origin[1]))
+            if n is not None:
+                v = G.math('MULTIPLY', v, G.math('GREATER_THAN', G.math('ADD', n, 0.5), float(k)))
+            total = v if total is None else G.math('ADD', total, v)
+        return G.finish([('n', total)])['n']
 
     rattr = T.node('ShaderNodeAttribute', (-1800, -400), attribute_name='tg_roughness')
     rough = _sock(rattr.outputs, 'Fac', 'Factor')
@@ -456,7 +582,37 @@ def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, h
         Lfin = T.val(10.0)
     S, E = {}, {}
     sx, sy = None, None
+    bo = layers[0].bump_origin
+    if ENGINE_BUMPS:
+        # built in a node group of its own (Blender's time to add a node grows with the tree)
+        G = T.group(name + ' bumps', [('grid', 'VECTOR', grid.outputs[0]), ('L', 'FLOAT', Lfin)])
+        gs = G.node('ShaderNodeSeparateXYZ')
+        G.link(G.inp['grid'], gs.inputs[0])
+        gouts = []
     for l in range(2, 15):
+        if ENGINE_BUMPS:
+            # the engine's level l: the table's slope at 2^(l-4) cycles per grid unit, from the
+            # base layer's bump origin, in units of BUMP_K (so the strengths below stay as fitted)
+            on = G.math('GREATER_THAN', G.math('ADD', G.inp['L'], 0.5), float(l))     # octave drawn at all
+            f = 2.0 ** (l - 4)
+            gx_, gy_ = tbl_slope(G, table_coord(G, gs, 0, f, bo[0]), table_coord(G, gs, 1, f, bo[1]))
+            # levels 2 and 3 come in at 0.2 and 0.6 (with the level below), then in full
+            if l == 2:
+                ex, ey = G.math('MULTIPLY', gx_, 0.2), G.math('MULTIPLY', gy_, 0.2)
+            elif l == 3:
+                ex = G.math('SUBTRACT', G.math('MULTIPLY', gx_, 0.6), G.math('MULTIPLY', S[2][0], 0.4))
+                ey = G.math('SUBTRACT', G.math('MULTIPLY', gy_, 0.6), G.math('MULTIPLY', S[2][1], 0.4))
+            else:
+                ex, ey = gx_, gy_
+            k = G.math('MULTIPLY', on, 1.0 / BUMP_K)
+            ex, ey = G.math('MULTIPLY', ex, k), G.math('MULTIPLY', ey, k)
+            E[l] = (ex, ey)
+            sx = ex if sx is None else G.math('ADD', sx, ex)
+            sy = ey if sy is None else G.math('ADD', sy, ey)
+            S[l] = (sx, sy)
+            gouts += [('S%dx' % l, sx), ('S%dy' % l, sy)] + ([('E%dx' % l, ex), ('E%dy' % l, ey)] if l >= 5 else [])
+            continue
+        on = T.math('GREATER_THAN', T.math('ADD', Lfin, 0.5), float(l))     # octave drawn at all
         # the engine's octave is the gradient of one noise (finite differences here), so a
         # cliff lit from the side shows thin light and dark lines that run down the face
         f = 2.0 ** (l - 4)
@@ -476,13 +632,17 @@ def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, h
             _sock(nn.inputs, 'Detail').default_value = 0.0
             vals.append(_sock(nn.outputs, 'Fac', 'Factor'))
         w = (0.2 if l == 2 else 0.6 if l == 3 else 1.0) / (BUMP_GRAD_SD * BUMP_EPS)
-        on = T.math('GREATER_THAN', T.math('ADD', Lfin, 0.5), float(l))     # octave drawn at all
         ex = T.math('MULTIPLY', T.math('MULTIPLY', T.math('SUBTRACT', vals[1], vals[0]), w), on)
         ey = T.math('MULTIPLY', T.math('MULTIPLY', T.math('SUBTRACT', vals[2], vals[0]), w), on)
         E[l] = (ex, ey)
         sx = ex if sx is None else T.math('ADD', sx, ex)
         sy = ey if sy is None else T.math('ADD', sy, ey)
         S[l] = (sx, sy)
+    if ENGINE_BUMPS:
+        o = G.finish(gouts)
+        S = {l: (o['S%dx' % l], o['S%dy' % l]) for l in range(2, 15)}
+        E = {l: (o['E%dx' % l], o['E%dy' % l]) for l in range(5, 15)}
+
 
     def octave_sum(lev):
         """the bump octaves' slope (unit amp, x and y) from level 2 to min(lev, L)"""
@@ -525,9 +685,26 @@ def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, h
             return None
         return terms[0] if len(terms) == 1 else T.math('ADD', terms[0], terms[1])
 
+    amp_cache = {}
+
     def amp_of(L):
-        # ((roughness - 0.25) * MTER + 0.25) * BMAM
-        return T.math('MULTIPLY', T.math('ADD', T.math('MULTIPLY', T.math('SUBTRACT', rough, 0.25), L.mter), 0.25), L.bump)
+        # ((roughness - 0.25) * MTER + 0.25) * BMAM, and in the engine times 2 sigmoid(4 (VARI *
+        # fbm + 0.125)) at the bump origin plus (20, 30), and the same with ISOL at the origin
+        if id(L) in amp_cache:
+            return amp_cache[id(L)]
+        a = T.math('MULTIPLY', T.math('ADD', T.math('MULTIPLY', T.math('SUBTRACT', rough, 0.25), L.mter), 0.25), L.bump)
+        if ENGINE_BUMPS:
+            for var, (dx, dy) in ((L.bump_isol, (0.0, 0.0)), (L.bump_vari, (20.0, 30.0))):
+                if var == 0.0:
+                    continue
+                q = T.math('MULTIPLY', T.math('ADD', T.math('MULTIPLY', bump_fbm((L.bump_origin[0] + dx, L.bump_origin[1] + dy), fp), var), 0.125), 4.0)
+                q = T.math('MINIMUM', T.math('MAXIMUM', q, -100.0), 100.0)
+                sig = T.math('DIVIDE', 1.0, T.math('ADD', 1.0, T.math('EXPONENT', T.math('MULTIPLY', q, -1.0))))
+                a = T.math('MULTIPLY', a, T.math('MULTIPLY', sig, 2.0))
+            if L.bump_nega:
+                a = T.math('MULTIPLY', a, -1.0)
+        amp_cache[id(L)] = a
+        return a
 
     base = layers[0]
     colour = base.colour
