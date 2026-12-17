@@ -102,6 +102,7 @@ FBM_OCTAVE_SD = 0.25                # spread of one octave of Blender's unnormal
 FINE_U = 0.03                       # bound on the cube noise's quantile; trims lone bright cubes
 SUN_K = 0.97                        # flat white ground in full sun, fitted at 15, 30 and 60 degrees
 SKY_AMBIENT = 1.0                   # extra light the sky gives surfaces over what the camera sees
+GROUND_AMBIENT = 1.5                # the sky light on matt ground (ambient()) over SKY_AMBIENT's: the engine lights the ground with the sun off 1.3 to 1.9 times more in most views (FLIP over 29 views)
 
 class _Tree:
     """Small helper for building node trees from code."""
@@ -887,6 +888,50 @@ def haze_settings(s, scale):
     return {'scale': scale, 'parts': (hz, sk)}
 
 
+HAZE_STEPS = True       # the haze's optical depth as the engine marches it (64-unit steps, each at its middle's height)
+
+
+def _stepped_depth(m, d, hc, s, hh):
+    """The optical depth (times L) of one haze layer along a ray of length d from the camera at
+    height hc, falling s per unit length, as the engine's march sums it (atmosphere.py):
+    64-unit steps from the camera and a part step at the far end, each counting
+    max(0.5 ** (h / hh) - 1/64, 0) times its length at its middle's height h.  The full steps'
+    densities are a geometric series, summed in closed form from the densest end.  m(op, a, b)
+    is ShaderNodeMath's operation (nodes, or numpy for the tests)."""
+    ln2 = math.log(2.0)
+    n = m('FLOOR', m('DIVIDE', d, STEP_LEN))
+    rem = m('SUBTRACT', d, m('MULTIPLY', n, STEP_LEN))
+    sp = m('GREATER_THAN', s, 0.0)
+    ss = m('ADD', s, m('SUBTRACT', m('MULTIPLY', sp, 2e-6), 1e-6))         # never 0
+    # step k counts while hc - s (64 k + 32) < 6 hh, i.e. k > A going down, k < A going up
+    A = m('MINIMUM', m('MAXIMUM', m('DIVIDE', m('SUBTRACT', m('SUBTRACT', hc, m('MULTIPLY', s, 0.5 * STEP_LEN)), 6.0 * hh),
+                                              m('MULTIPLY', ss, STEP_LEN)), -1e6), 1e6)
+    last = m('SUBTRACT', n, 1.0)
+    k0 = m('MULTIPLY', sp, m('MAXIMUM', m('ADD', m('FLOOR', A), 1.0), 0.0))
+    up_k1 = m('MINIMUM', last, m('SUBTRACT', m('CEIL', A), 1.0))
+    k1 = m('ADD', m('MULTIPLY', sp, last), m('MULTIPLY', m('SUBTRACT', 1.0, sp), up_k1))
+    cnt = m('MAXIMUM', m('ADD', m('SUBTRACT', k1, k0), 1.0), 0.0)
+    # the densest step: the last one going down, the first going up
+    ke = m('ADD', m('MULTIPLY', sp, k1), m('MULTIPLY', m('SUBTRACT', 1.0, sp), k0))
+    he = m('SUBTRACT', hc, m('MULTIPLY', s, m('ADD', m('MULTIPLY', ke, STEP_LEN), 0.5 * STEP_LEN)))
+    rho_e = m('POWER', 2.0, m('MINIMUM', m('DIVIDE', he, -hh), 30.0))
+    r = m('POWER', 2.0, m('DIVIDE', m('ABSOLUTE', s), -hh / STEP_LEN))      # 2 ** (-64 |s| / hh)
+    one_r = m('SUBTRACT', 1.0, r)
+    small = m('LESS_THAN', one_r, 1e-4)
+    geo = m('DIVIDE', m('SUBTRACT', 1.0, m('POWER', r, cnt)), m('ADD', one_r, m('MULTIPLY', small, 1.0)))
+    # near r = 1 (float precision): cnt (1 - (cnt - 1) (1 - r) / 2)
+    near = m('MULTIPLY', cnt, m('SUBTRACT', 1.0, m('MULTIPLY', m('SUBTRACT', cnt, 1.0), m('MULTIPLY', one_r, 0.5))))
+    geo = m('ADD', m('MULTIPLY', small, near), m('MULTIPLY', m('SUBTRACT', 1.0, small), geo))
+    full = m('SUBTRACT', m('MULTIPLY', m('MULTIPLY', rho_e, geo), STEP_LEN), cnt)
+    full = m('MULTIPLY', full, m('GREATER_THAN', cnt, 0.5))
+    hm = m('SUBTRACT', hc, m('MULTIPLY', s, m('ADD', m('MULTIPLY', n, STEP_LEN), m('MULTIPLY', rem, 0.5))))
+    part = m('MULTIPLY', m('MAXIMUM', m('SUBTRACT', m('POWER', 2.0, m('MINIMUM', m('DIVIDE', hm, -hh), 30.0)), 1.0 / 64.0), 0.0), rem)
+    return m('MAXIMUM', m('ADD', full, part), 0.0)
+
+
+STEP_LEN = 64.0
+
+
 def _haze_nodes(T, haze):
     """The engine's haze between the camera and the shaded point (atmosphere.py), integrated
     along the ray through air that thins with height: per channel, the share of the point's light
@@ -915,13 +960,16 @@ def _haze_nodes(T, haze):
     acc = lambda a, b: b if a is None else T.math('ADD', a, b)
     for hh, ext, a0, a1 in haze['terms']:
         # optical depth = d (rho(camera) (1 - exp(-x)) / x - 1/64), x = ln2 (h_point - h_camera) / hh
-        rho_c = T.math('POWER', 2.0, T.math('MINIMUM', T.math('DIVIDE', hc, -hh), 30.0))
-        x = T.math('MULTIPLY', rise, -math.log(2.0) / hh)
-        x = T.math('MINIMUM', T.math('MAXIMUM', x, -30.0), 30.0)
-        small = T.math('LESS_THAN', T.math('ABSOLUTE', x), 1e-3)
-        xs = T.math('ADD', x, T.math('MULTIPLY', small, 1e-3))
-        g = T.math('DIVIDE', T.math('SUBTRACT', 1.0, T.math('EXPONENT', T.math('MULTIPLY', xs, -1.0))), xs)
-        od = T.math('MAXIMUM', T.math('MULTIPLY', d, T.math('SUBTRACT', T.math('MULTIPLY', rho_c, g), 1.0 / 64.0)), 0.0)
+        if HAZE_STEPS:
+            od = _stepped_depth(T.math, d, hc, T.math('DIVIDE', rise, T.math('MAXIMUM', d, 1e-6)), hh)
+        else:
+            rho_c = T.math('POWER', 2.0, T.math('MINIMUM', T.math('DIVIDE', hc, -hh), 30.0))
+            x = T.math('MULTIPLY', rise, -math.log(2.0) / hh)
+            x = T.math('MINIMUM', T.math('MAXIMUM', x, -30.0), 30.0)
+            small = T.math('LESS_THAN', T.math('ABSOLUTE', x), 1e-3)
+            xs = T.math('ADD', x, T.math('MULTIPLY', small, 1e-3))
+            g = T.math('DIVIDE', T.math('SUBTRACT', 1.0, T.math('EXPONENT', T.math('MULTIPLY', xs, -1.0))), xs)
+            od = T.math('MAXIMUM', T.math('MULTIPLY', d, T.math('SUBTRACT', T.math('MULTIPLY', rho_c, g), 1.0 / 64.0)), 0.0)
         for c in range(3):
             if ext[c]:
                 tau[c] = acc(tau[c], T.math('MULTIPLY', od, ext[c]))
@@ -1554,7 +1602,7 @@ def ambient(T, s, colour, normal):
     T.link(normal, sep.inputs[0])
     comb = T.node('ShaderNodeCombineXYZ')
     for i, axis in enumerate('XYZ'):
-        a, b, c = terms[i]
+        a, b, c = [GROUND_AMBIENT * t for t in terms[i]]
         v = T.math('ADD', T.math('ADD', T.math('MULTIPLY', _sock(dot.outputs, 'Value'), 2.0 / 3.0 * b),
                                   T.math('MULTIPLY', sep.outputs[2], 2.0 / 3.0 * c)), a)
         T.link(T.math('MAXIMUM', v, 0.0), comb.inputs[axis])
