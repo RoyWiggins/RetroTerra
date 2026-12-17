@@ -118,17 +118,17 @@ The light was fitted to the engine's own renders (run headless through the WebAs
 
 Scored with NVIDIA's FLIP (0 is identical) at 320 × 240 against the engine:
 
-| View | Start | Sun, sky, haze | Cliffs | Engine's slope and coverage | Clouds | Engine's atmosphere | Water, light paths | Cover noise | Engine's noise | Engine's bumps | Mist in steps, more sky light | Water reflections | Engine's cloud shading | Air in shadow |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| Snowy islands, `Standard_average` | 0.511 | 0.374 | 0.365 | 0.372 | 0.358 | 0.263 | 0.238 | 0.222 | 0.194 | 0.185 | 0.187 | 0.182 | 0.177 | 0.177 |
-| Cliff face, `Standard_average` | 0.533 | 0.355 | 0.322 | 0.311 | 0.283 | 0.244 | 0.246 | 0.227 | 0.236 | 0.196 | 0.192 | 0.192 | 0.193 | 0.193 |
-| Sand and grass by water, `Clear_average` | 0.320 | 0.289 | 0.287 | 0.288 | 0.288 | 0.148 | 0.125 | 0.138 | 0.135 | 0.131 | 0.135 | 0.102 | 0.102 | 0.102 |
-| Desert from above, `Dense_average` | 0.547 | 0.331 | 0.326 | 0.327 | 0.323 | 0.268 | 0.266 | 0.183 | 0.147 | 0.139 | 0.167 | 0.164 | 0.164 | 0.164 |
-| Close cliff 1, `GrassAndSnow2` |  | 0.328 | 0.289 | 0.283 | 0.238 | 0.199 | 0.204 | 0.191 | 0.181 | 0.179 | 0.232 | 0.224 | 0.213 | 0.147 |
-| Close cliff 2, `GrassAndSnow2` |  | 0.277 | 0.256 | 0.249 | 0.238 | 0.186 | 0.186 | 0.179 | 0.181 | 0.150 | 0.146 | 0.140 | 0.139 | 0.139 |
-| Close cliff 3, `GrassAndSnow2` |  | 0.289 | 0.251 | 0.245 | 0.244 | 0.203 | 0.202 | 0.194 | 0.196 | 0.170 | 0.150 | 0.150 | 0.150 | 0.150 |
-| Close cliff 4, `GrassAndSand2`, `Clear_average` |  | 0.315 | 0.313 | 0.312 | 0.290 | 0.245 | 0.216 | 0.209 | 0.207 | 0.153 | 0.149 | 0.139 | 0.139 | 0.139 |
-| Mean of all eight |  | 0.320 | 0.301 | 0.298 | 0.283 | 0.220 | 0.210 | 0.193 | 0.185 | 0.163 | 0.170 | 0.162 | 0.160 | 0.151 |
+| View | Start | Sun, sky, haze | Cliffs | Engine's slope and coverage | Clouds | Engine's atmosphere | Water, light paths | Cover noise | Engine's noise | Engine's bumps | Mist in steps, more sky light | Water reflections | Engine's cloud shading | Air in shadow | Sun on bumps |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Snowy islands, `Standard_average` | 0.511 | 0.374 | 0.365 | 0.372 | 0.358 | 0.263 | 0.238 | 0.222 | 0.194 | 0.185 | 0.187 | 0.182 | 0.177 | 0.177 | 0.179 |
+| Cliff face, `Standard_average` | 0.533 | 0.355 | 0.322 | 0.311 | 0.283 | 0.244 | 0.246 | 0.227 | 0.236 | 0.196 | 0.192 | 0.192 | 0.193 | 0.193 | 0.198 |
+| Sand and grass by water, `Clear_average` | 0.320 | 0.289 | 0.287 | 0.288 | 0.288 | 0.148 | 0.125 | 0.138 | 0.135 | 0.131 | 0.135 | 0.102 | 0.102 | 0.102 | 0.105 |
+| Desert from above, `Dense_average` | 0.547 | 0.331 | 0.326 | 0.327 | 0.323 | 0.268 | 0.266 | 0.183 | 0.147 | 0.139 | 0.167 | 0.164 | 0.164 | 0.164 | 0.170 |
+| Close cliff 1, `GrassAndSnow2` |  | 0.328 | 0.289 | 0.283 | 0.238 | 0.199 | 0.204 | 0.191 | 0.181 | 0.179 | 0.232 | 0.224 | 0.213 | 0.147 | 0.140 |
+| Close cliff 2, `GrassAndSnow2` |  | 0.277 | 0.256 | 0.249 | 0.238 | 0.186 | 0.186 | 0.179 | 0.181 | 0.150 | 0.146 | 0.140 | 0.139 | 0.139 | 0.136 |
+| Close cliff 3, `GrassAndSnow2` |  | 0.289 | 0.251 | 0.245 | 0.244 | 0.203 | 0.202 | 0.194 | 0.196 | 0.170 | 0.150 | 0.150 | 0.150 | 0.150 | 0.140 |
+| Close cliff 4, `GrassAndSand2`, `Clear_average` |  | 0.315 | 0.313 | 0.312 | 0.290 | 0.245 | 0.216 | 0.209 | 0.207 | 0.153 | 0.149 | 0.139 | 0.139 | 0.139 | 0.146 |
+| Mean of all eight |  | 0.320 | 0.301 | 0.298 | 0.283 | 0.220 | 0.210 | 0.193 | 0.185 | 0.163 | 0.170 | 0.162 | 0.160 | 0.151 | 0.152 |
 
 In the engine's slope and coverage column the snowy islands view got a little worse: its nearest
 slope comes out snowier than the engine's, which puts grass there. Most views show some sky, so
@@ -138,13 +138,13 @@ fitted tint) were then set by FLIP over all thirteen views.
 
 Five more views look up into the sky (from the snowy islands' camera):
 
-| View | No clouds | Clouds | Engine's atmosphere | Water, light paths | Cover noise | Engine's noise | Engine's bumps | Mist in steps, more sky light | Water reflections | Engine's cloud shading | Air in shadow |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| Looking up, `Standard_average` | 0.267 | 0.252 | 0.128 | 0.118 | 0.118 | 0.102 | 0.098 | 0.097 | 0.087 | 0.082 | 0.082 |
-| Towards a low sun, `Standard_average` | 0.346 | 0.336 | 0.193 | 0.174 | 0.176 | 0.167 | 0.160 | 0.146 | 0.139 | 0.133 | 0.134 |
-| Looking up, `Clear_average` | 0.277 | 0.275 | 0.119 | 0.105 | 0.102 | 0.090 | 0.088 | 0.088 | 0.085 | 0.085 | 0.085 |
-| Low sun, `Sunset` | 0.565 | 0.531 | 0.301 | 0.291 | 0.295 | 0.290 | 0.288 | 0.264 | 0.255 | 0.243 | 0.243 |
-| `Overcast` | 0.665 | 0.779 | 0.268 | 0.254 | 0.258 | 0.251 | 0.250 | 0.218 | 0.221 | 0.171 | 0.171 |
+| View | No clouds | Clouds | Engine's atmosphere | Water, light paths | Cover noise | Engine's noise | Engine's bumps | Mist in steps, more sky light | Water reflections | Engine's cloud shading | Air in shadow | Sun on bumps |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Looking up, `Standard_average` | 0.267 | 0.252 | 0.128 | 0.118 | 0.118 | 0.102 | 0.098 | 0.097 | 0.087 | 0.082 | 0.082 | 0.084 |
+| Towards a low sun, `Standard_average` | 0.346 | 0.336 | 0.193 | 0.174 | 0.176 | 0.167 | 0.160 | 0.146 | 0.139 | 0.133 | 0.134 | 0.127 |
+| Looking up, `Clear_average` | 0.277 | 0.275 | 0.119 | 0.105 | 0.102 | 0.090 | 0.088 | 0.088 | 0.085 | 0.085 | 0.085 | 0.088 |
+| Low sun, `Sunset` | 0.565 | 0.531 | 0.301 | 0.291 | 0.295 | 0.290 | 0.288 | 0.264 | 0.255 | 0.243 | 0.243 | 0.243 |
+| `Overcast` | 0.665 | 0.779 | 0.268 | 0.254 | 0.258 | 0.251 | 0.250 | 0.218 | 0.221 | 0.171 | 0.171 | 0.171 |
 
 What is left under `Overcast` is mostly the clouds, brighter and more contrasting than the engine's
 flat grey; under `Sunset`, the clouds' colours and the water. Over all thirteen views the mean
@@ -155,25 +155,25 @@ grass view got a little worse, 0.125 to 0.138.
 Sixteen more views on two other terrains the engine made (`sample_s21` and `sample_s99`), with five
 surfaces and twelve atmospheres, scored the same way:
 
-| View | Before the engine's noise | Engine's noise | Engine's bumps | Mist in steps, more sky light | Water reflections | Engine's cloud shading | Air in shadow |
-|---|---|---|---|---|---|---|---|
-| Terrain 2, `GrassAndSnow2`, `Standard_average` | 0.337 | 0.325 | 0.302 | 0.277 | 0.276 | 0.276 | 0.276 |
-| Terrain 2, `RedDesert2`, `Dense_average` | 0.134 | 0.112 | 0.109 | 0.106 | 0.105 | 0.103 | 0.103 |
-| Terrain 2, `GrassAndSand2`, `Blue_average` | 0.148 | 0.150 | 0.138 | 0.127 | 0.122 | 0.119 | 0.108 |
-| Terrain 2, `MartianPlain2`, `Mars6_average` | 0.143 | 0.115 | 0.110 | 0.105 | 0.103 | 0.103 | 0.107 |
-| Terrain 2, `DesertAndGrass`, `Clear_distant` | 0.214 | 0.217 | 0.189 | 0.187 | 0.192 | 0.192 | 0.192 |
-| Terrain 2, `GrassAndSnow2`, `Sunset2` | 0.220 | 0.221 | 0.221 | 0.215 | 0.172 | 0.171 | 0.171 |
-| Terrain 2, `GrassAndSand2`, `Standard_close` | 0.207 | 0.203 | 0.142 | 0.126 | 0.124 | 0.122 | 0.123 |
-| Terrain 2, `GrassAndSnow2`, `LowMist` | 0.339 | 0.329 | 0.320 | 0.279 | 0.258 | 0.263 | 0.264 |
-| Terrain 3, `RedDesert2`, `Standard_distant` | 0.200 | 0.169 | 0.139 | 0.135 | 0.128 | 0.129 | 0.129 |
-| Terrain 3, `GrassAndSnow2`, `Clear_average` | 0.188 | 0.209 | 0.202 | 0.155 | 0.155 | 0.155 | 0.162 |
-| Terrain 3, `DesertAndGrass`, `Dense_close` | 0.218 | 0.215 | 0.214 | 0.212 | 0.200 | 0.137 | 0.137 |
-| Terrain 3, `MartianPlain2`, `Mars6_close` | 0.250 | 0.240 | 0.234 | 0.173 | 0.174 | 0.162 | 0.166 |
-| Terrain 3, `GrassAndSand2`, `Clear_close` | 0.282 | 0.263 | 0.232 | 0.233 | 0.221 | 0.217 | 0.218 |
-| Terrain 3, `DesertAndGrass`, `Blue_close` | 0.306 | 0.255 | 0.185 | 0.178 | 0.178 | 0.176 | 0.176 |
-| Terrain 3, `GrassAndSnow2`, `Overcast` | 0.280 | 0.271 | 0.271 | 0.204 | 0.206 | 0.188 | 0.188 |
-| Terrain 3, `GrassAndSnow2`, `Blue_distant` | 0.186 | 0.180 | 0.178 | 0.186 | 0.170 | 0.172 | 0.173 |
-| Mean of all 29 views | 0.212 | 0.202 | 0.185 | 0.175 | 0.168 | 0.161 | 0.159 |
+| View | Before the engine's noise | Engine's noise | Engine's bumps | Mist in steps, more sky light | Water reflections | Engine's cloud shading | Air in shadow | Sun on bumps |
+|---|---|---|---|---|---|---|---|---|
+| Terrain 2, `GrassAndSnow2`, `Standard_average` | 0.337 | 0.325 | 0.302 | 0.277 | 0.276 | 0.276 | 0.276 | 0.272 |
+| Terrain 2, `RedDesert2`, `Dense_average` | 0.134 | 0.112 | 0.109 | 0.106 | 0.105 | 0.103 | 0.103 | 0.108 |
+| Terrain 2, `GrassAndSand2`, `Blue_average` | 0.148 | 0.150 | 0.138 | 0.127 | 0.122 | 0.119 | 0.108 | 0.105 |
+| Terrain 2, `MartianPlain2`, `Mars6_average` | 0.143 | 0.115 | 0.110 | 0.105 | 0.103 | 0.103 | 0.107 | 0.108 |
+| Terrain 2, `DesertAndGrass`, `Clear_distant` | 0.214 | 0.217 | 0.189 | 0.187 | 0.192 | 0.192 | 0.192 | 0.204 |
+| Terrain 2, `GrassAndSnow2`, `Sunset2` | 0.220 | 0.221 | 0.221 | 0.215 | 0.172 | 0.171 | 0.171 | 0.171 |
+| Terrain 2, `GrassAndSand2`, `Standard_close` | 0.207 | 0.203 | 0.142 | 0.126 | 0.124 | 0.122 | 0.123 | 0.121 |
+| Terrain 2, `GrassAndSnow2`, `LowMist` | 0.339 | 0.329 | 0.320 | 0.279 | 0.258 | 0.263 | 0.264 | 0.261 |
+| Terrain 3, `RedDesert2`, `Standard_distant` | 0.200 | 0.169 | 0.139 | 0.135 | 0.128 | 0.129 | 0.129 | 0.131 |
+| Terrain 3, `GrassAndSnow2`, `Clear_average` | 0.188 | 0.209 | 0.202 | 0.155 | 0.155 | 0.155 | 0.162 | 0.152 |
+| Terrain 3, `DesertAndGrass`, `Dense_close` | 0.218 | 0.215 | 0.214 | 0.212 | 0.200 | 0.137 | 0.137 | 0.136 |
+| Terrain 3, `MartianPlain2`, `Mars6_close` | 0.250 | 0.240 | 0.234 | 0.173 | 0.174 | 0.162 | 0.166 | 0.168 |
+| Terrain 3, `GrassAndSand2`, `Clear_close` | 0.282 | 0.263 | 0.232 | 0.233 | 0.221 | 0.217 | 0.218 | 0.225 |
+| Terrain 3, `DesertAndGrass`, `Blue_close` | 0.306 | 0.255 | 0.185 | 0.178 | 0.178 | 0.176 | 0.176 | 0.175 |
+| Terrain 3, `GrassAndSnow2`, `Overcast` | 0.280 | 0.271 | 0.271 | 0.204 | 0.206 | 0.188 | 0.188 | 0.188 |
+| Terrain 3, `GrassAndSnow2`, `Blue_distant` | 0.186 | 0.180 | 0.178 | 0.186 | 0.170 | 0.172 | 0.173 | 0.172 |
+| Mean of all 29 views | 0.212 | 0.202 | 0.185 | 0.175 | 0.168 | 0.161 | 0.159 | 0.159 |
 
 The engine's noise and the smaller bump share in the slope tests took the mean of all 29 views from
 0.212 to 0.202, 22 of them better. The desert and grass on terrain 3 under `Blue_close` gained
@@ -220,6 +220,21 @@ the shadow reaches over each grid point and looks it up at eight points along ea
 cliff 1, which looks towards the sun past a cliff, went from 0.213 to 0.147, as Blender's bright
 mist in front of the shaded cliff is gone, and the mean to 0.159; terrain 3 under
 `GrassAndSnow2` and `Clear_average` is a little worse (0.155 to 0.162).
+
+The sun on the land is now worked out in the shader, as the engine's light_terms does, and the
+lamp no longer lights the terrain. Cycles gives no sun where the sun is behind the triangle
+itself, however far the bumps tilt the shading normal towards it, so grass on slopes turned from
+the sun came out far darker than the engine's (terrain 2 under `Standard_average`). The land's
+shadow is the engine's walk (shadow_toward_sun): from 0.125 grid units over the point towards
+the sun's lower edge, with the shadow height worked out over each grid point beforehand. The
+bump strengths were checked point by point against the engine and match, once the engine's
+roughness map is built (it is made when a render starts). The mean of all 29 views stayed at
+0.159, 11 better and 13 worse: the near grass of terrain 2 under `Standard_average` is brighter,
+as the engine's (0.276 to 0.272), but cliffs facing away from the sun now catch more sun on their
+bumps than the engine's do (terrain 2 with desert and grass under `Clear_distant`, 0.192 to 0.204).
+Eight close views of `GrassAndSnow2` on terrains 2 and 3 (made for this, with the sun in front,
+behind and to the side, the camera 10 grid units from the ground) went from 0.182 to 0.186; on the one that looks up a slope
+towards the sun the bumps now sparkle where the engine's slope stays smooth (0.147 to 0.175).
 
 Where the rest of the difference lies, by part of the picture: the near ground is the largest
 share in every view that shows it (0.11 to 0.23 of the score), then the water (0.03 to 0.08),

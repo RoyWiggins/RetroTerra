@@ -82,6 +82,10 @@ BUMP_SHADE = 0.7                    # the bumps' tilt of the shading normal, tim
 # table as the cover, by differences 0.005 either side, at 2^(l-4) cycles per grid unit from the
 # layer's bump origin; the strength varies over the ground with a sum of that noise.
 ENGINE_BUMPS = True
+ANALYTIC_SUN = True                 # the sun on the land worked out in the shader, as the engine's (sun_light)
+SUN_SHADOW_B = 0.125                # the engine's start of the walk over the point, grid units (0x1003c3f8)
+SUN_SHADOW_W = 0.1                  # grid units of height over which the land's shadow edge fades
+SHADER_SUN_K = 1.0                  # the shader's sun on the land, over the lamp's (FLIP)
 BUMP_FBM_OCTAVES = 12               # octaves of the noise sum that varies each layer's bump strength
 FINE_W = 0.9                        # share of the coverage noise's spread that changes cube to cube
 TWO_PASS = True                     # surface_shade's second, finer coverage test (breaks up snow edges)
@@ -388,7 +392,8 @@ def _noise_table_image():
     return img
 
 
-def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, haze=None, pixel_angle=None, s=None):
+def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, haze=None, pixel_angle=None, s=None,
+                           sun_in_shader=False):
     """The terrain's material from its surface layers (see the module's notes)."""
     m = _new_material(name)
     T = _Tree(m.node_tree)
@@ -835,7 +840,13 @@ def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, h
     T.link(nrm.outputs[0], tw.inputs[0])
     T.link(tw.outputs[0], _sock(bsdf.inputs, 'Normal'))
     if ANALYTIC_AMBIENT and s is not None:
-        T.link(ambient(T, s, colour, tw.outputs[0]), add.inputs[1])
+        amb = ambient(T, s, colour, tw.outputs[0])
+        if sun_in_shader:
+            a2 = T.node('ShaderNodeAddShader')
+            T.link(amb, a2.inputs[0])
+            T.link(sun_light(T, s, terrain, colour, tw.outputs[0]), a2.inputs[1])
+            amb = a2.outputs[0]
+        T.link(amb, add.inputs[1])
     m['terragen_layers'] = [L.name for L in layers]
     return m
 
@@ -885,12 +896,14 @@ def engine_haze(s, terrain):
     return out
 
 
-def shadow_heights(heights, heading, alt):
+def shadow_heights(heights, heading, alt, upstream=False):
     """The engine's map of the terrain's shadow in the air (built at 0x1002a880, read by
     0x10032a40): for each grid point, the height (grid units) below which the air there is in the
     terrain's shadow.  It walks lines of grid points toward the sun, one column (or row) at a
     time, keeping the higher of the ground and the shadow from the point before, less the sun's
-    rise over that step.  heights: (h, w) array in grid units."""
+    rise over that step.  heights: (h, w) array in grid units.  upstream: instead, the shadow
+    that reaches each grid point from the points toward the sun, not counting its own ground (the
+    land's own shadow, as shadow_toward_sun at 0x1002cc50 walks it); very low where none does."""
     import numpy as np
     H = np.asarray(heights, dtype=np.float64)
     h, w = H.shape
@@ -908,6 +921,8 @@ def shadow_heights(heights, heading, alt):
     idx = np.arange(m, dtype=np.float64)
     order = range(n - 2, -1, -1) if side > 0 else range(1, n)
     prev = (lambda i: i + 1) if side > 0 else (lambda i: i - 1)
+    up = np.full_like(out, -1e4)
+    u2 = up.T if abs(sx) >= abs(sy) else up
     for i in order:
         p = o2[prev(i)]
         q = idx + d
@@ -915,20 +930,22 @@ def shadow_heights(heights, heading, alt):
         q0 = np.clip(np.floor(q).astype(int), 0, m - 2)
         f = np.clip(q - q0, 0.0, 1.0)
         v = p[q0] * (1 - f) + p[q0 + 1] * f - rise * step
+        u2[i] = np.where(ok, v, -1e4)
         o2[i] = np.where(ok, np.maximum(H2[i], v), H2[i])
-    return out
+    return up if upstream else out
 
 
 SHADOW_OFFSET = 1000.0      # stored in the shadow image above this, so that past the terrain (0) is lit
 
 
-def _shadow_image(terrain, heading, alt):
+def _shadow_image(terrain, heading, alt, upstream=False):
     """shadow_heights as a float image, one texel per grid point: (image, w, h)."""
     import numpy as np
     w, h = terrain.w, terrain.h
     z = np.asarray(terrain.heights, dtype=np.float64).reshape(h, w) / terrain.scale
-    sh = shadow_heights(z, heading, alt).astype(np.float32) + SHADOW_OFFSET
-    img = bpy.data.images.new('Terragen air shadow', w, h, alpha=False, float_buffer=True)
+    sh = np.maximum(shadow_heights(z, heading, alt, upstream), -SHADOW_OFFSET + 1.0).astype(np.float32) + SHADOW_OFFSET
+    img = bpy.data.images.new('Terragen land shadow' if upstream else 'Terragen air shadow', w, h, alpha=False,
+                              float_buffer=True)
     try:
         img.colorspace_settings.name = 'Non-Color'
     except TypeError:
@@ -1806,6 +1823,55 @@ def ambient(T, s, colour, normal):
     return em.outputs[0]
 
 
+def sun_light(T, s, terrain, colour, normal):
+    """The sun's light off a matt surface with this (world) normal, worked out here as the
+    engine's light_terms (0x1002d2a0) does: lambert on the bumped normal alone, times the land's
+    shadow (shadow_toward_sun, smoothstepped).  Cycles' own sun gives no light where the sun is
+    behind the triangle itself, however far the bumps tilt the shading normal toward it, which
+    left grass on slopes turned from the sun far darker than the engine's."""
+    col = [c * k for c, k in zip(s['sun_colour'], sun_dimming(s, terrain))]
+    k = SUN_K * s['sun_strength'] / 1.5 * FIT_LIGHT * SHADER_SUN_K     # what build_sun's lamp gives, over pi
+    sd = formats.sun_direction(s['sun_heading'], s['sun_alt'])
+    dot = T.node('ShaderNodeVectorMath', operation='DOT_PRODUCT')
+    T.link(normal, dot.inputs[0])
+    dot.inputs[1].default_value = tuple(sd)
+    lam = T.math('MAXIMUM', _sock(dot.outputs, 'Value'), 0.0)
+    if s.get('shadows', True):
+        # the engine walks from 0.125 grid units over the point along the ray to the sun's lower
+        # edge (half its diameter down): shaded from where the ground meets that ray
+        img, w, h = _shadow_image(terrain, s['sun_heading'], s['sun_alt'] - s['sun_diameter'] / 2.0, upstream=True)
+        geo = T.node('ShaderNodeNewGeometry')
+        psep = T.node('ShaderNodeSeparateXYZ')
+        T.link(geo.outputs['Position'], psep.inputs[0])
+        px, py, pz = (T.math('DIVIDE', psep.outputs[i], terrain.scale) for i in range(3))
+        v = T.node('ShaderNodeCombineXYZ')
+        T.link(T.math('DIVIDE', T.math('ADD', px, 0.5), float(w)), v.inputs[0])
+        T.link(T.math('DIVIDE', T.math('ADD', py, 0.5), float(h)), v.inputs[1])
+        tex = T.node('ShaderNodeTexImage')
+        tex.image = img
+        tex.interpolation = 'Linear'
+        tex.extension = 'CLIP'
+        T.link(v.outputs[0], tex.inputs['Vector'])
+        sc = T.node('ShaderNodeSeparateColor')
+        T.link(tex.outputs['Color'], sc.inputs[0])
+        top = T.math('SUBTRACT', sc.outputs[0], SHADOW_OFFSET)
+        x = T.math('ADD', T.math('DIVIDE', T.math('SUBTRACT', T.math('SUBTRACT', top, pz), SUN_SHADOW_B), SUN_SHADOW_W), 0.5, clamp=True)
+        sh = T.math('MULTIPLY', T.math('MULTIPLY', x, x), T.math('SUBTRACT', 3.0, T.math('MULTIPLY', x, 2.0)))
+        lam = T.math('MULTIPLY', lam, T.math('SUBTRACT', 1.0, sh))
+    mul = T.node('ShaderNodeVectorMath', operation='MULTIPLY')
+    if isinstance(colour, tuple):
+        mul.inputs[0].default_value = tuple(colour[:3])
+    else:
+        T.link(colour, mul.inputs[0])
+    mul.inputs[1].default_value = tuple(k * c for c in col)
+    scl = T.node('ShaderNodeVectorMath', operation='SCALE')
+    T.link(mul.outputs[0], scl.inputs[0])
+    T.link(lam, _sock(scl.inputs, 'Scale'))
+    em = T.node('ShaderNodeEmission')
+    T.link(scl.outputs[0], em.inputs['Color'])
+    return em.outputs[0]
+
+
 def sky_flat_light(s, zen, hor, sd):
     """The light flat ground gets from the sky as the camera sees it (over pi), per channel."""
     out = [0.0, 0.0, 0.0]
@@ -1957,7 +2023,8 @@ def import_scene(context, terrain, layers=None, world=None, atmosphere=None, nam
     ter['terragen_scale'] = terrain.scale
     if material:
         mat = build_surface_material(name + ' surface', layers or default_layers(), terrain, edge, bump_strength, hz,
-                                     2.0 / (max(s['zoom'], 1e-3) * max(s['image'][0], 1)), s if sky == 'TERRAGEN' else None)
+                                     2.0 / (max(s['zoom'], 1e-3) * max(s['image'][0], 1)), s if sky == 'TERRAGEN' else None,
+                                     sun_in_shader=ANALYTIC_SUN and ANALYTIC_AMBIENT and sun and sky == 'TERRAGEN')
         me.materials.append(mat)
     made = {'terrain': ter}
     lo = min(float(v) for v in terrain.heights)
@@ -1969,6 +2036,12 @@ def import_scene(context, terrain, layers=None, world=None, atmosphere=None, nam
     sun_ob = None
     if sun:
         sun_ob = made['sun'] = build_sun(name + ' sun', s, coll, terrain)
+        if material and ANALYTIC_SUN and ANALYTIC_AMBIENT and sky == 'TERRAGEN':
+            # the terrain's shader has the sun already (sun_light): leave it out of the lamp's light
+            rc = bpy.data.collections.new(name + ' sun lit')
+            rc.objects.link(ter)
+            sun_ob.light_linking.receiver_collection = rc
+            rc.collection_objects[0].light_linking.link_state = 'EXCLUDE'
     if sky != 'NONE':
         context.scene.world = build_world(name + ' sky', s, sky, sun_ob, terrain=terrain)
     if camera:
