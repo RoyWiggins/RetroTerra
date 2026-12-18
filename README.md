@@ -94,7 +94,11 @@ The light was fitted to the engine's own renders (run headless through the WebAs
   blends it with its neighbours, which softens them. So the importer sets Cycles' pixel filter
   width to 0.01 (`PIXEL_FILTER`), one point per pixel like the engine: the specks then look like
   the engine's, though FLIP scores the 29 views a little worse (0.146 to 0.149), since specks
-  that do not land on the same pixels count twice.
+  that do not land on the same pixels count twice. That holds at the world's own image size.
+  A render smaller than that (the 320-wide comparisons against the engine's 640-wide images)
+  averages each pixel's square with a box filter instead (`PIXEL_BOX`, a driver on the filter's
+  width that follows the render size), since the engine's image shrunk to that size averages its
+  pixels too; one point per pixel there made the water look grainy next to the engine's.
 - **Slope:** the engine measures slope as the height difference across one grid unit, on
   triangles split from each cell's (x+1, y) corner to its (x, y+1) corner. The importer splits its
   mesh the same way and reads that slope from a copy of the heights stored as a float image, so
@@ -118,9 +122,10 @@ The light was fitted to the engine's own renders (run headless through the WebAs
   minutes now takes half a minute.
 - **Water:** the engine's water code (0x10035020), ported. The waves are the engine's own folded
   noise, octave for octave (`generate.wave_noise`, checked against the engine to 2e-6), using its
-  gradient table. Like the engine, the water is shaded one facet at a time: each facet takes one
-  normal from three wave heights a third of its size apart, at a random point in it (both read
-  from the engine's own log). Facet sizes are the one part that is measured rather than ported:
+  gradient table. Like the engine, the water is shaded one facet at a time: each facet averages
+  as many samples as the world's water quality (3 by default), each with one normal from three
+  wave heights size / √samples apart, at a random point in the facet (read from the engine's own
+  log); in Blender each ray takes one of them at random, so a pixel's rays average them. Facet sizes are the one part that is measured rather than ported:
   the engine splits its water to avoid cracks in a way no simple rule repeats, and two thirds of
   its facets are 2^floor(log2(2 × pixel size)), so the importer uses that. How much it reflects
   goes as (1 − cos)² of the angle to the eye, with the normal pulled towards the eye, and the

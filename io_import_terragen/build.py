@@ -104,6 +104,9 @@ ENG_OCTAVES = True                  # value_fbm's own octave count, floor(log2(4
                                     # w the terrain's width (0x10020290, 0x10026a20): no fade, no white noise
 ENG_WHITE = 0.39                    # (ENG_OCTAVES off) the octaves past the fade, as white noise
 PIXEL_FILTER = 0.01                 # Cycles' pixel filter width: one point per pixel, as the engine takes (None: Cycles' 1.5)
+PIXEL_BOX = True                    # renders smaller than the world's image average each pixel's square (a box
+                                    # filter of up to one pixel), as the engine's image shrunk to that size
+                                    # would be; at the world's own size or more, one point per pixel
 ENG_BIAS = 0.0                      # added to the noise sum
 FBM_OCTAVE_SD = 0.25                # spread of one octave of Blender's unnormalised 3D noise on a plane
 FINE_U = 0.03                       # bound on the cube noise's quantile; trims lone bright cubes
@@ -1243,7 +1246,6 @@ WATER_FACETS = True        # as the engine: one flat normal per micropolygon, fr
 WATER_FACET_K = 2.0        # the micropolygons' size over the land's shading cubes (CELL_PIXELS): the engine's
                            # water leaves, logged in t2h, t3c, islands and t2f, are 2^floor(log2(2 fp)) for
                            # about two thirds of them (its crack-free split, L_1002F2B0, has no simple rule)
-WATER_FACET_STEP = 0.57735027  # the normal's step over the leaf's size, 1 / sqrt(3) (logged in water_sample)
 
 
 def _wave_gradient_image():
@@ -1320,8 +1322,8 @@ def build_water(name, terrain, s, collection, haze=None, pixel_angle=None):
     """The water: a flat sheet at the water level shaded as the engine's water_sample (0x10035020).
     Waves are the engine's folded noise (generate.wave_noise) across the wave size, each octave
     as high as the wave amplitude times the wave size, down to the facet's size.  Each facet
-    (2^floor(log2(WATER_FACET_K * pixel size)), measured) takes one normal from three heights
-    WATER_FACET_STEP of its size apart, at a random point in it.  With c the cosine between that
+    (2^floor(log2(WATER_FACET_K * pixel size)), measured) averages n samples (the world's water
+    quality), each with one normal from three heights size / sqrt(n) apart, at a random point in it.  With c the cosine between that
     normal and the eye, pulled towards 1 by t = 1 - exp(-TURB_K * amplitude), the water reflects
     F = (1 - c)^2 of what lies along the mirrored ray (land, sky, clouds) and lets the rest
     through, where it takes the water's own colour lit like land.  The sun's glint is added on
@@ -1349,28 +1351,42 @@ def build_water(name, terrain, s, collection, haze=None, pixel_angle=None):
     nrm = None
     if WATER_NOISE == 'engine' and WATER_FACETS and pixel_angle:
         # the engine's micropolygon: the power-of-two square about WATER_FACET_K land cubes across
-        # (the quadtree's leaf), shaded at one jittered point in it (water_leaf), with one normal
-        # from the waves' height there and a step d = size / sqrt(3) along x and y (water_sample,
-        # quad_normal), the waves going down to half that step: lim = max(2 ws / d, 1)
+        # (the quadtree's leaf); each sample's normal comes from the waves' height at its point and
+        # a step d along x and y (water_sample, quad_normal), the waves going down to half that
+        # step: lim = max(2 ws / d, 1)
         cam = T.node('ShaderNodeCameraData', (-1600, -300))
         fp = T.math('MULTIPLY', _sock(cam.outputs, 'View Distance'), pixel_angle * CELL_PIXELS * WATER_FACET_K / terrain.scale)
         cs = T.math('MULTIPLY', T.math('POWER', 2.0, T.math('FLOOR', T.math('LOGARITHM', T.math('MAXIMUM', fp, 1e-4), 2.0))), terrain.scale / ws)
         x0 = T.math('MULTIPLY', T.math('FLOOR', T.math('DIVIDE', u, cs)), cs)
         y0 = T.math('MULTIPLY', T.math('FLOOR', T.math('DIVIDE', v, cs)), cs)
-        # the point: random in the leaf (the engine's cell_jitter; its own hash isn't worth porting,
-        # since the leaves themselves are only matched in size)
+        # water_leaf averages n samples (the world's water quality, 3 by default), each at a point
+        # random in the leaf (the engine's cell_jitter; its own hash isn't worth porting, since the
+        # leaves themselves are only matched in size), each with its normal's step d = size / sqrt(n).
+        # Here each ray takes one of the n at random (hashed from where it lands, which differs
+        # from ray to ray), so the pixel's samples average them as the engine does
+        n_ = max(1, int(s.get('water_samples', 3)))
         leaf = T.node('ShaderNodeCombineXYZ')
         T.link(x0, leaf.inputs[0]); T.link(y0, leaf.inputs[1]); T.link(cs, leaf.inputs[2])
+        pick = None
+        if n_ > 1:
+            wp = T.node('ShaderNodeTexWhiteNoise')
+            wp.noise_dimensions = '4D'
+            T.link(tc.outputs['Object'], wp.inputs['Vector'])
+            _sock(wp.inputs, 'W').default_value = 0.53
+            pick = T.math('FLOOR', T.math('MULTIPLY', T.math('MINIMUM', _sock(wp.outputs, 'Value'), 0.999999), float(n_)))
         jit = []
         for seed in (0.31, 0.77):
             wn = T.node('ShaderNodeTexWhiteNoise')
             wn.noise_dimensions = '4D'
             T.link(leaf.outputs[0], wn.inputs['Vector'])
-            _sock(wn.inputs, 'W').default_value = seed
+            if pick is not None:
+                T.link(T.math('ADD', pick, seed), _sock(wn.inputs, 'W'))
+            else:
+                _sock(wn.inputs, 'W').default_value = seed
             jit.append(_sock(wn.outputs, 'Value'))
         xs = T.math('ADD', x0, T.math('MULTIPLY', jit[0], cs))
         ys = T.math('ADD', y0, T.math('MULTIPLY', jit[1], cs))
-        cs = T.math('MULTIPLY', cs, WATER_FACET_STEP)
+        cs = T.math('MULTIPLY', cs, 1.0 / math.sqrt(n_))
         lim = T.math('MAXIMUM', T.math('DIVIDE', 2.0, cs), 1.0)
         h0 = _engine_waves_group(T, name + ' waves 0', xs, ys, lim)
         h1 = _engine_waves_group(T, name + ' waves 1', T.math('ADD', xs, cs), ys, lim)
@@ -2134,6 +2150,28 @@ def build_tone(scene, exposure):
     scene.render.use_compositing = True
 
 
+def pixel_box_driver(scene, w):
+    """Cycles' pixel filter as a box from PIXEL_FILTER (one point) at the world's width w or more,
+    up to one pixel across at half of it or less, following the render's size as it is changed."""
+    cy = getattr(scene, 'cycles', None)
+    if cy is None or not hasattr(cy, 'pixel_filter_type'):
+        return
+    cy.pixel_filter_type = 'BOX'
+    cy.driver_remove('filter_width')
+    d = cy.driver_add('filter_width').driver
+    d.type = 'SCRIPTED'
+    for nm, path in (('rx', 'render.resolution_x'), ('pc', 'render.resolution_percentage')):
+        v = d.variables.new()
+        v.name = nm
+        v.type = 'SINGLE_PROP'
+        v.targets[0].id_type = 'SCENE'
+        v.targets[0].id = scene
+        v.targets[0].data_path = path
+    # a simple expression, so it runs without Python scripts allowed
+    d.expression = '%r + %r * min(max(%r / max(rx * pc / 100, 1) - 1, 0), 1)' % (
+        PIXEL_FILTER, 1.0 - PIXEL_FILTER, float(w))
+
+
 def render_settings(scene, s):
     w, h = s['image']
     if w > 0 and h > 0:
@@ -2144,6 +2182,8 @@ def render_settings(scene, s):
             scene.cycles.filter_width = PIXEL_FILTER
         except AttributeError:
             pass
+        if PIXEL_BOX and w > 0:
+            pixel_box_driver(scene, w)
     if s['pixel_aspect'] > 0:
         scene.render.pixel_aspect_x = 1.0
         scene.render.pixel_aspect_y = 1.0

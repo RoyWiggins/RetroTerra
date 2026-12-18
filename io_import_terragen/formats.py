@@ -327,6 +327,8 @@ def scene_settings(terrain=None, world=None, atmosphere=None):
         'zoom': _f(wl.get('ZOOM'), math.sqrt(2.0)),
         'image': (int(_f(wl.get('IMWI'), 640)), int(_f(wl.get('IMHI'), 480))),
         'pixel_aspect': _f(wl.get('PXAS'), 1.0),
+        # samples a water micropolygon averages (water_leaf), the world's water quality
+        'water_samples': max(1, int(_f(wl.get('WAQU'), 3))),
         'exposure': _f(wl.get('EXPO'), math.sqrt(2.0)),
         'sun_heading': _f(sun.get('HEAD'), -60.0),
         'sun_alt': _f(sun.get('ALT '), 25.0),
