@@ -1235,17 +1235,97 @@ WATER_SKY = 'camera'       # the sky the water reflects (sky_texture's mode)
 WATER_PULL = True          # reflect about the normal pulled to the eye, as the engine does (see build_water)
 WATER_FILTER = 0.1         # the bump's finite difference, in pixels (Blender's default 0.1)
 WATER_DETAIL = 4.0         # the micropolygon whose half the finest waves reach, in pixels (FLIP)
+WATER_NOISE = 'engine'     # the waves' noise: 'engine', its own Perlin noise (perlin3, from its tables, as
+                           # generate.wave_noise); 'blender', Blender's 2D noise scaled to it
+WATER_FACETS = True        # as the engine: one flat normal per micropolygon, from the waves' height at three
+                           # of its corners, with octaves down to half its size (wave_corner_heights);
+                           # False: a smooth normal (bump), octaves faded out at WATER_DETAIL pixels
+WATER_FACET_K = 2.0        # the micropolygons' size over the land's shading cubes (CELL_PIXELS): the engine's
+                           # water leaves, logged in t2h, t3c, islands and t2f, are 2^floor(log2(2 fp)) for
+                           # about two thirds of them (its crack-free split, L_1002F2B0, has no simple rule)
+WATER_FACET_STEP = 0.57735027  # the normal's step over the leaf's size, 1 / sqrt(3) (logged in water_sample)
+
+
+def _wave_gradient_image():
+    """The engine's wave gradients on the plane z = 0 (generate.wave_gradients) as a 256 x 256
+    float image: texel (bx, by) holds the x and y of the gradient at lattice point (bx, by)."""
+    import numpy as np
+    from . import generate
+    name = 'Terragen wave gradients'
+    img = bpy.data.images.get(name)
+    if img is not None and tuple(img.size) == (256, 256):
+        return img
+    G = generate.wave_gradients()
+    img = bpy.data.images.new(name, 256, 256, alpha=False, float_buffer=True)
+    try:
+        img.colorspace_settings.name = 'Non-Color'
+    except TypeError:
+        pass
+    if hasattr(img, 'use_half_precision'):
+        img.use_half_precision = False
+    px = np.zeros((256, 256, 4), np.float32)
+    px[..., 0], px[..., 1], px[..., 3] = G[..., 0], G[..., 1], 1.0
+    img.pixels.foreach_set(px.ravel())
+    img.file_format = 'OPEN_EXR'
+    try:
+        img.pack()
+    except RuntimeError:
+        pass
+    return img
+
+
+def _engine_waves_group(T, name, x, y, lim):
+    """The engine's wave_noise at (x, y) in wave sizes, octaves while 1.7^k <= lim, as nodes in a
+    group of their own: Perlin's noise on the plane z = 0 from the engine's gradient table (one
+    lattice cell: four gradients, s-curves t^2 (3 - 2 t))."""
+    import numpy as np
+    G = T.group(name, [('x', 'FLOAT', x), ('y', 'FLOAT', y), ('lim', 'FLOAT', lim)])
+    img = _wave_gradient_image()
+    waves = None
+    f = np.float32(1.0)
+    for k in range(WATER_OCTAVES):
+        fk = float(f)
+        xf, yf = G.math('MULTIPLY', G.inp['x'], fk), G.math('MULTIPLY', G.inp['y'], fk)
+        bx, by = G.math('FLOOR', xf), G.math('FLOOR', yf)
+        fx, fy = G.math('SUBTRACT', xf, bx), G.math('SUBTRACT', yf, by)
+
+        def grad(i, j):
+            uv = G.node('ShaderNodeCombineXYZ')
+            G.link(G.math('DIVIDE', G.math('ADD', bx, i + 0.5), 256.0), uv.inputs[0])
+            G.link(G.math('DIVIDE', G.math('ADD', by, j + 0.5), 256.0), uv.inputs[1])
+            tex = G.node('ShaderNodeTexImage', image=img, interpolation='Closest', extension='REPEAT')
+            G.link(uv.outputs[0], tex.inputs['Vector'])
+            sp = G.node('ShaderNodeSeparateXYZ')
+            G.link(tex.outputs['Color'], sp.inputs[0])
+            dx = G.math('SUBTRACT', fx, float(i)) if i else fx
+            dy = G.math('SUBTRACT', fy, float(j)) if j else fy
+            return G.math('ADD', G.math('MULTIPLY', sp.outputs[0], dx), G.math('MULTIPLY', sp.outputs[1], dy))
+
+        def scurve(t):
+            return G.math('MULTIPLY', G.math('MULTIPLY', t, t), G.math('SUBTRACT', 3.0, G.math('MULTIPLY', t, 2.0)))
+
+        sx, sy = scurve(fx), scurve(fy)
+        a = G.mix_f(sx, grad(0, 0), grad(1, 0))
+        b = G.mix_f(sx, grad(0, 1), grad(1, 1))
+        n = G.mix_f(sy, a, b)
+        t = G.math('MULTIPLY', G.math('SUBTRACT', G.math('ABSOLUTE', n), 0.225), 1.0 / fk)
+        if k:
+            t = G.math('MULTIPLY', t, G.math('GREATER_THAN', G.inp['lim'], fk * (1.0 - 1e-6)))
+        waves = t if waves is None else G.math('ADD', waves, t)
+        f = np.float32(f * np.float32(1.7))
+    return G.finish([('waves', waves)])['waves']
 
 
 def build_water(name, terrain, s, collection, haze=None, pixel_angle=None):
     """The water: a flat sheet at the water level shaded as the engine's water_sample (0x10035020).
-    Waves are octaves 1.7 apart of (|perlin| - 0.225) / f across the wave size, each as high as
-    the wave amplitude times the wave size, down to half the size the engine's micropolygon
-    would have there (about a pixel), so far water is smoother.  With c the cosine between the
-    wave's normal and the eye, pulled towards 1 by t = 1 - exp(-TURB_K * amplitude), the water
-    reflects F = (1 - c)^2 of what lies along the mirrored ray (land, sky, clouds, and the sun's
-    glint, which the sky adds for reflected rays) and lets the rest through, where it takes the
-    water's own colour lit like land."""
+    Waves are the engine's folded noise (generate.wave_noise) across the wave size, each octave
+    as high as the wave amplitude times the wave size, down to the facet's size.  Each facet
+    (2^floor(log2(WATER_FACET_K * pixel size)), measured) takes one normal from three heights
+    WATER_FACET_STEP of its size apart, at a random point in it.  With c the cosine between that
+    normal and the eye, pulled towards 1 by t = 1 - exp(-TURB_K * amplitude), the water reflects
+    F = (1 - c)^2 of what lies along the mirrored ray (land, sky, clouds) and lets the rest
+    through, where it takes the water's own colour lit like land.  The sun's glint is added on
+    top, past the clouds and the land, as the engine does."""
     ext_x, ext_y = (terrain.w - 1) * terrain.scale, (terrain.h - 1) * terrain.scale
     me = bpy.data.meshes.new(name)
     z = s['water_level']
@@ -1266,37 +1346,81 @@ def build_water(name, terrain, s, collection, haze=None, pixel_angle=None):
     T.link(tc.outputs['Object'], sep.inputs[0])
     u = T.math('DIVIDE', sep.outputs[0], ws)
     v = T.math('DIVIDE', sep.outputs[1], ws)
-    # octave k is kept while 1.7^k <= 2 ws / (the micropolygon's size), faded over one octave
-    lvl = None
-    if pixel_angle:
+    nrm = None
+    if WATER_NOISE == 'engine' and WATER_FACETS and pixel_angle:
+        # the engine's micropolygon: the power-of-two square about WATER_FACET_K land cubes across
+        # (the quadtree's leaf), shaded at one jittered point in it (water_leaf), with one normal
+        # from the waves' height there and a step d = size / sqrt(3) along x and y (water_sample,
+        # quad_normal), the waves going down to half that step: lim = max(2 ws / d, 1)
         cam = T.node('ShaderNodeCameraData', (-1600, -300))
-        size = T.math('MAXIMUM', T.math('MULTIPLY', _sock(cam.outputs, 'View Distance'), pixel_angle * WATER_DETAIL), 1e-4)
-        lvl = T.math('DIVIDE', T.math('LOGARITHM', T.math('DIVIDE', 2.0 * ws, size), 1.7), 1.0)
-    waves = None
-    for k in range(WATER_OCTAVES):
-        f = 1.7 ** k
-        vec = T.node('ShaderNodeCombineXYZ')
-        T.link(T.math('MULTIPLY', u, f), vec.inputs[0])
-        T.link(T.math('MULTIPLY', v, f), vec.inputs[1])
-        nz = T.node('ShaderNodeTexNoise')
-        nz.noise_dimensions = '2D'
-        if hasattr(nz, 'normalize'):
-            nz.normalize = True
-        _sock(nz.inputs, 'Scale').default_value = 1.0
-        _sock(nz.inputs, 'Detail').default_value = 0.0
-        T.link(vec.outputs[0], nz.inputs['Vector'])
-        a = T.math('ABSOLUTE', T.math('MULTIPLY', T.math('SUBTRACT', _sock(nz.outputs, 'Fac', 'Factor'), 0.5), 2.0 * WATER_NOISE_K))
-        t = T.math('MULTIPLY', T.math('SUBTRACT', a, 0.225), 1.0 / f)
-        if lvl is not None:
-            t = T.math('MULTIPLY', t, T.math('ADD', lvl, 0.5 - k, clamp=True))
-        waves = t if waves is None else T.math('ADD', waves, t)
-    bump = T.node('ShaderNodeBump', (200, -300))
-    _sock(bump.inputs, 'Distance').default_value = 1.0
-    _sock(bump.inputs, 'Strength').default_value = 1.0
-    if 'Filter Width' in bump.inputs:
-        bump.inputs['Filter Width'].default_value = WATER_FILTER
-    T.link(T.math('MULTIPLY', waves, -amp * ws * WATER_WAVE_K), _sock(bump.inputs, 'Height'))
-    nrm = bump.outputs[0]
+        fp = T.math('MULTIPLY', _sock(cam.outputs, 'View Distance'), pixel_angle * CELL_PIXELS * WATER_FACET_K / terrain.scale)
+        cs = T.math('MULTIPLY', T.math('POWER', 2.0, T.math('FLOOR', T.math('LOGARITHM', T.math('MAXIMUM', fp, 1e-4), 2.0))), terrain.scale / ws)
+        x0 = T.math('MULTIPLY', T.math('FLOOR', T.math('DIVIDE', u, cs)), cs)
+        y0 = T.math('MULTIPLY', T.math('FLOOR', T.math('DIVIDE', v, cs)), cs)
+        # the point: random in the leaf (the engine's cell_jitter; its own hash isn't worth porting,
+        # since the leaves themselves are only matched in size)
+        leaf = T.node('ShaderNodeCombineXYZ')
+        T.link(x0, leaf.inputs[0]); T.link(y0, leaf.inputs[1]); T.link(cs, leaf.inputs[2])
+        jit = []
+        for seed in (0.31, 0.77):
+            wn = T.node('ShaderNodeTexWhiteNoise')
+            wn.noise_dimensions = '4D'
+            T.link(leaf.outputs[0], wn.inputs['Vector'])
+            _sock(wn.inputs, 'W').default_value = seed
+            jit.append(_sock(wn.outputs, 'Value'))
+        xs = T.math('ADD', x0, T.math('MULTIPLY', jit[0], cs))
+        ys = T.math('ADD', y0, T.math('MULTIPLY', jit[1], cs))
+        cs = T.math('MULTIPLY', cs, WATER_FACET_STEP)
+        lim = T.math('MAXIMUM', T.math('DIVIDE', 2.0, cs), 1.0)
+        h0 = _engine_waves_group(T, name + ' waves 0', xs, ys, lim)
+        h1 = _engine_waves_group(T, name + ' waves 1', T.math('ADD', xs, cs), ys, lim)
+        h2 = _engine_waves_group(T, name + ' waves 2', xs, T.math('ADD', ys, cs), lim)
+        # heights are -waves * amp * ws; in wave sizes the slope is -(dh) * amp / cs
+        k_ = amp * WATER_WAVE_K
+        nv = T.node('ShaderNodeCombineXYZ')
+        T.link(T.math('DIVIDE', T.math('MULTIPLY', T.math('SUBTRACT', h1, h0), k_), cs), nv.inputs[0])
+        T.link(T.math('DIVIDE', T.math('MULTIPLY', T.math('SUBTRACT', h2, h0), k_), cs), nv.inputs[1])
+        nv.inputs[2].default_value = 1.0
+        nn = T.node('ShaderNodeVectorMath', operation='NORMALIZE')
+        T.link(nv.outputs[0], nn.inputs[0])
+        nn.name = nn.label = 'Water normal'
+        nrm = nn.outputs[0]
+    else:
+        # octave k is kept while 1.7^k <= 2 ws / (the micropolygon's size), faded over one octave
+        lvl = None
+        if pixel_angle:
+            cam = T.node('ShaderNodeCameraData', (-1600, -300))
+            size = T.math('MAXIMUM', T.math('MULTIPLY', _sock(cam.outputs, 'View Distance'), pixel_angle * WATER_DETAIL), 1e-4)
+            lvl = T.math('DIVIDE', T.math('LOGARITHM', T.math('DIVIDE', 2.0 * ws, size), 1.7), 1.0)
+        if WATER_NOISE == 'engine':
+            lim = T.math('POWER', 1.7, T.math('ADD', lvl, 0.5)) if lvl is not None else 1e9
+            waves = _engine_waves_group(T, name + ' waves', u, v, T.val(lim))
+        else:
+            waves = None
+            for k in range(WATER_OCTAVES):
+                f = 1.7 ** k
+                vec = T.node('ShaderNodeCombineXYZ')
+                T.link(T.math('MULTIPLY', u, f), vec.inputs[0])
+                T.link(T.math('MULTIPLY', v, f), vec.inputs[1])
+                nz = T.node('ShaderNodeTexNoise')
+                nz.noise_dimensions = '2D'
+                if hasattr(nz, 'normalize'):
+                    nz.normalize = True
+                _sock(nz.inputs, 'Scale').default_value = 1.0
+                _sock(nz.inputs, 'Detail').default_value = 0.0
+                T.link(vec.outputs[0], nz.inputs['Vector'])
+                a = T.math('ABSOLUTE', T.math('MULTIPLY', T.math('SUBTRACT', _sock(nz.outputs, 'Fac', 'Factor'), 0.5), 2.0 * WATER_NOISE_K))
+                t = T.math('MULTIPLY', T.math('SUBTRACT', a, 0.225), 1.0 / f)
+                if lvl is not None:
+                    t = T.math('MULTIPLY', t, T.math('ADD', lvl, 0.5 - k, clamp=True))
+                waves = t if waves is None else T.math('ADD', waves, t)
+        bump = T.node('ShaderNodeBump', (200, -300))
+        _sock(bump.inputs, 'Distance').default_value = 1.0
+        _sock(bump.inputs, 'Strength').default_value = 1.0
+        if 'Filter Width' in bump.inputs:
+            bump.inputs['Filter Width'].default_value = WATER_FILTER
+        T.link(T.math('MULTIPLY', waves, -amp * ws * WATER_WAVE_K), _sock(bump.inputs, 'Height'))
+        nrm = bump.outputs[0]
     geo = T.node('ShaderNodeNewGeometry', (-200, 300))
     if not WATER_ENGINE:
         bsdf = T.node('ShaderNodeBsdfPrincipled', (500, 0))
@@ -1344,10 +1468,16 @@ def build_water(name, terrain, s, collection, haze=None, pixel_angle=None):
         rcz = T.node('ShaderNodeCombineXYZ')
         T.link(rs.outputs[0], rcz.inputs[0]); T.link(rs.outputs[1], rcz.inputs[1])
         T.link(T.math('ABSOLUTE', rs.outputs[2]), rcz.inputs[2])
-        half = vm('NORMALIZE', vm('ADD', vm('NORMALIZE', rcz.outputs[0]), geo.outputs['Incoming']))
+        ray = vm('NORMALIZE', rcz.outputs[0])
+        half = vm('NORMALIZE', vm('ADD', ray, geo.outputs['Incoming']))
         T.link(half, gl.inputs['Normal'])
     else:
         T.link(nrm, gl.inputs['Normal'])
+        rf = T.node('ShaderNodeVectorMath', operation='REFLECT')
+        ng = T.node('ShaderNodeVectorMath', operation='SCALE')
+        T.link(geo.outputs['Incoming'], ng.inputs[0]); _sock(ng.inputs, 'Scale').default_value = -1.0
+        T.link(ng.outputs[0], rf.inputs[0]); T.link(nrm, rf.inputs[1])
+        ray = rf.outputs[0]
     # through: the water's colour, lit like land (sun and sky), on (1 - F) of the light
     through = T.node('ShaderNodeVectorMath', operation='SCALE')
     through.inputs[0].default_value = tuple(k * WATER_THROUGH_K for k in wcol)
@@ -1359,6 +1489,33 @@ def build_water(name, terrain, s, collection, haze=None, pixel_angle=None):
     T.link(gl.outputs[0], add.inputs[0])
     T.link(dif.outputs[0], add.inputs[1])
     lit = add.outputs[0]
+    if WATER_ENGINE:
+        # the sun's glint along the reflected ray (sun_glint, 0x10034f90): e^(1 - (a / w)^2) GLINT_K / w^2
+        # times the sun's light on flat white ground facing it, a the ray's angle from the sun.
+        # water_reflected_colour adds it whatever the ray meets, land or cloud, so it is added
+        # here and not in the sky the mirror sees; on reflectivity of it, as the rest
+        sdot = T.node('ShaderNodeVectorMath', operation='DOT_PRODUCT')
+        T.link(ray, sdot.inputs[0])
+        sdot.inputs[1].default_value = tuple(formats.sun_direction(s['sun_heading'], s['sun_alt']))
+        w = max(WATER_GLINT_W, 0.01)
+        a = T.math('ARCCOSINE', T.math('MINIMUM', T.math('MAXIMUM', _sock(sdot.outputs, 'Value'), -1.0), 1.0))
+        g = T.math('MULTIPLY', T.math('EXPONENT', T.math('SUBTRACT', 1.0, T.math('POWER', T.math('DIVIDE', a, w), 2.0))),
+                   WATER_GLINT_K / (w * w))
+        gv = T.node('ShaderNodeVectorMath', operation='SCALE')
+        gv.inputs[0].default_value = tuple(sun_radiance(s, terrain))
+        T.link(T.math('MULTIPLY', g, refl), _sock(gv.inputs, 'Scale'))
+        em = T.node('ShaderNodeEmission')
+        T.link(tint(T, gv.outputs[0], HZ) if HZ else gv.outputs[0], em.inputs['Color'])
+        # seen by the camera only: rays from the land would find it as a lamp and speckle the land
+        T.link(T.node('ShaderNodeLightPath').outputs['Is Camera Ray'], em.inputs['Strength'])
+        add3 = T.node('ShaderNodeAddShader')
+        T.link(lit, add3.inputs[0]); T.link(em.outputs[0], add3.inputs[1])
+        lit = add3.outputs[0]
+        cm = getattr(m, 'cycles', None)
+        if cm is not None and hasattr(cm, 'emission_sampling'):
+            cm.emission_sampling = 'NONE'
+        elif cm is not None and hasattr(cm, 'sample_as_light'):
+            cm.sample_as_light = False
     if ANALYTIC_AMBIENT and haze:
         add2 = T.node('ShaderNodeAddShader')
         T.link(lit, add2.inputs[0])
@@ -1616,6 +1773,12 @@ def sun_transmittance(alt):
     return tuple(math.exp(-tau * (m - 1.0)) for tau in SUN_TAU)
 
 
+def sun_radiance(s, terrain=None):
+    """The sun's light on flat white ground facing it (the sun lamp's strength / pi), per channel."""
+    col = [c * k for c, k in zip(s['sun_colour'], sun_dimming(s, terrain))]
+    return [SUN_K * s['sun_strength'] / 1.5 * c * FIT_LIGHT for c in col]
+
+
 def build_sun(name, s, collection, terrain=None):
     light = bpy.data.lights.new(name, 'SUN')
     col = [c * k for c, k in zip(s['sun_colour'], sun_dimming(s, terrain))]
@@ -1747,20 +1910,8 @@ def build_world(name, s, style='TERRAGEN', sun_obj=None, strength=1.0, terrain=N
     vm.inputs[1].default_value = tuple(SKY_AMBIENT * k for k in dim) if REFL_SKY_DIM else (1.0, 1.0, 1.0)
     refl = vm.outputs[0]
     if WATER_ENGINE and sun_obj is not None:
-        # the sun's glint on the water (sun_glint, 0x10034f90), added to what reflected rays see:
-        # e^(1 - (a / w)^2) * GLINT_K / w^2 times the sun's light on flat white ground facing it.
-        # The water's mirror then shows it where nothing blocks it, and not the sun light itself.
-        w = max(WATER_GLINT_W, 0.01)
-        a = T.math('ARCCOSINE', cosang)
-        g = T.math('MULTIPLY', T.math('EXPONENT', T.math('SUBTRACT', 1.0, T.math('POWER', T.math('DIVIDE', a, w), 2.0))),
-                   WATER_GLINT_K / (w * w))
-        sun_rad = [sun_obj.data.energy * k / math.pi for k in sun_obj.data.color]
-        gv = T.node('ShaderNodeVectorMath', operation='SCALE')
-        gv.inputs[0].default_value = tuple(sun_rad)
-        T.link(g, _sock(gv.inputs, 'Scale'))
-        ga = T.node('ShaderNodeVectorMath', operation='ADD')
-        T.link(refl, ga.inputs[0]); T.link(gv.outputs[0], ga.inputs[1])
-        refl = ga.outputs[0]
+        # the water adds the sun's glint itself (build_water), as the engine does: past the clouds
+        # and the land.  Its mirror shows neither the sun lamp nor a glint in the sky
         sun_obj.visible_glossy = False
     seen = T.mix_rgb(lp.outputs['Is Camera Ray'], refl, seen_sky)
     if ANALYTIC_AMBIENT:

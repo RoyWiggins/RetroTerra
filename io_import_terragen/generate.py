@@ -163,14 +163,16 @@ _TABLES = None
 
 def perlin_tables():
     """The engine's noise tables (0x10021160): its permutation and 2D gradients, as built the
-    first time it needs noise, after srand(0)."""
-    global _TABLES
+    first time it needs noise, after srand(0).  Its 3D gradients (the water's) are kept in
+    _G3."""
+    global _TABLES, _G3
     if _TABLES is not None:
         return _TABLES
     R = Rand(0)
     B = 256
     p = np.zeros(B + B + 2, dtype=np.int64)
     g2 = np.zeros((B + B + 2, 2), dtype=F32)
+    g3 = np.zeros((B + B + 2, 3), dtype=F32)
     nxt = lambda: (int(R.take(1)[0]) % 512 - 256) * 0.00390625
     for i in range(B):
         p[i] = i
@@ -178,15 +180,74 @@ def perlin_tables():
         x, y = F32(nxt()), F32(nxt())
         inv = 1.0 / math.sqrt(float(x) * float(x) + float(y) * float(y))
         g2[i] = (F32(inv * float(x)), F32(inv * float(y)))
-        for _ in range(3 + 4):                      # g3 and g4, not used by the generators
+        v = [F32(nxt()) for _ in range(3)]
+        inv = 1.0 / math.sqrt(sum(float(a) * float(a) for a in v))
+        g3[i] = [F32(inv * float(a)) for a in v]
+        for _ in range(4):                          # g4, not used
             nxt()
     for i in range(B - 1, 0, -1):
         j = int(R.take(1)[0]) % 256
         p[i], p[j] = p[j], p[i]
     p[B:] = p[:B + 2]
     g2[B:] = g2[:B + 2]
+    g3[B:] = g3[:B + 2]
     _TABLES = (p, g2.astype(np.float64))
+    _G3 = g3.astype(np.float64)
     return _TABLES
+
+
+_G3 = None
+
+
+def perlin3(x, y, z):
+    """Perlin's 3D noise as the engine has it (0x10020e80); its gradient takes one more turn
+    through the permutation than Perlin's: g3[p[p[p[bx] + by] + bz]]."""
+    p, _ = perlin_tables()
+    g = _G3
+
+    def setup(v):
+        t = float(F32(v)) + 4096.0                  # the FPU's precision, not float32
+        it = int(t)
+        r0 = float(F32(t - it))
+        return it & 255, (it + 1) & 255, r0, float(F32(r0 - 1.0))
+
+    bx0, bx1, rx0, rx1 = setup(x)
+    by0, by1, ry0, ry1 = setup(y)
+    bz0, bz1, rz0, rz1 = setup(z)
+    i, j = p[bx0], p[bx1]
+    b00, b10, b01, b11 = p[i + by0], p[j + by0], p[i + by1], p[j + by1]
+    s = lambda t: t * t * (3.0 - 2.0 * t)
+    sx, sy, sz = s(rx0), s(ry0), s(rz0)
+
+    def at(b, bz, a, b_, c):
+        q = g[p[b + bz]]
+        return a * q[0] + b_ * q[1] + c * q[2]
+
+    lerp = lambda t, a, b: a + t * (b - a)
+    c = lerp(sy, lerp(sx, at(b00, bz0, rx0, ry0, rz0), at(b10, bz0, rx1, ry0, rz0)),
+             lerp(sx, at(b01, bz0, rx0, ry1, rz0), at(b11, bz0, rx1, ry1, rz0)))
+    d = lerp(sy, lerp(sx, at(b00, bz1, rx0, ry0, rz1), at(b10, bz1, rx1, ry0, rz1)),
+             lerp(sx, at(b01, bz1, rx0, ry1, rz1), at(b11, bz1, rx1, ry1, rz1)))
+    return lerp(sz, c, d)
+
+
+def wave_noise(x, y, z, lim):
+    """The water's waves (0x10020c10): octaves 1.7 apart of (|perlin3| - 0.225) / f while
+    f <= lim."""
+    f, total = F32(1.0), 0.0
+    while f <= lim:
+        total += (abs(perlin3(x * f, y * f, z * f)) - 0.225) / float(f)
+        f = F32(f * F32(1.7))
+    return total
+
+
+def wave_gradients():
+    """The water's gradient table on the plane z = 0 (the engine's slice, to within 1e-6 of a
+    wave): G[by, bx] = g3[p[p[p[bx] + by]]][:2], 256 x 256."""
+    p, _ = perlin_tables()
+    bx = np.arange(256)
+    idx = p[p[p[bx][None, :] + bx[:, None]]]
+    return _G3[idx][..., :2]
 
 
 def noise2(x, y):

@@ -58,5 +58,30 @@ class Behaviour(unittest.TestCase):
         self.assertAlmostEqual(g.max(), z.max())
 
 
+# the engine's own perlin3 (0x10020e80) and wave_noise (0x10020c10), from the lifted code run natively
+PERLIN3 = [((12.5, -7.25, 0.0), -0.123267986), ((0.3, 0.7, 0.1), -0.0212033338)]
+WAVES = [((12.5, -7.25, 0.0, 1.0), -0.101732008),
+         ((-401.2383728, -125.6922150, 3.5e-7, 147.04814), -0.116007924),
+         ((1427.0267, 2737.6035, 3.5e-7, 129.88516), -0.178452283),
+         ((3.3, 4.4, 1.5, 8.0), 0.109077021)]
+
+
+class Waves(unittest.TestCase):
+    def test_perlin3_as_engine(self):
+        for q, want in PERLIN3:
+            self.assertAlmostEqual(generate.perlin3(*q), want, delta=1e-6)
+
+    def test_wave_noise_as_engine(self):
+        for q, want in WAVES:
+            self.assertAlmostEqual(generate.wave_noise(*q), want, delta=1e-5)
+
+    def test_gradient_table_is_the_slice(self):
+        G = generate.wave_gradients()
+        p, _ = generate.perlin_tables()
+        for bx, by in ((0, 0), (17, 200), (255, 255)):
+            want = generate._G3[p[p[p[bx] + by]]][:2]
+            self.assertTrue(np.allclose(G[by, bx], want))
+
+
 if __name__ == '__main__':
     unittest.main()

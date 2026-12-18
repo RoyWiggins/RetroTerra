@@ -116,12 +116,17 @@ The light was fitted to the engine's own renders (run headless through the WebAs
 - **Building speed:** Blender's time to add a node grows with the size of its tree, so the noise
   and bump octaves are built in node groups of their own; an import that took two and a half
   minutes now takes half a minute.
-- **Water:** ported from the engine's water code (0x10035020). Its waves are octaves of folded
-  noise, each 1.7 times finer and weaker, down to about the pixel. How much it reflects goes as
-  (1 − cos)² of the angle to the eye, with the wave normals pulled towards the eye as the engine
-  does, so far water is a mirror of the haze and sky and near water shows its own dark colour.
-  The sun's glint on it is the engine's wide one, about 0.1 radians across. How finely the waves
-  are drawn and how much of the water's lit colour shows were set by FLIP.
+- **Water:** the engine's water code (0x10035020), ported. The waves are the engine's own folded
+  noise, octave for octave (`generate.wave_noise`, checked against the engine to 2e-6), using its
+  gradient table. Like the engine, the water is shaded one facet at a time: each facet takes one
+  normal from three wave heights a third of its size apart, at a random point in it (both read
+  from the engine's own log). Facet sizes are the one part that is measured rather than ported:
+  the engine splits its water to avoid cracks in a way no simple rule repeats, and two thirds of
+  its facets are 2^floor(log2(2 × pixel size)), so the importer uses that. How much it reflects
+  goes as (1 − cos)² of the angle to the eye, with the normal pulled towards the eye, and the
+  sun's glint (about 0.1 radians across) is added on top of the reflection, past the clouds and
+  the land, as the engine does. The engine has calm and rough patches in its code but they are
+  switched off, so there are none here either.
 - **Light paths and noise:** the engine has no bounce light, so the importer turns Cycles'
   diffuse bounces and caustics off and works the sky light on surfaces out exactly in the
   shader, instead of sampling the sky. Bounce light off the mirror water was carrying the sun's
