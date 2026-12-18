@@ -103,7 +103,7 @@ ENGINE_NOISE = True
 ENG_OCTAVES = True                  # value_fbm's own octave count, floor(log2(4 w / footprint) + 0.01) + 1,
                                     # w the terrain's width (0x10020290, 0x10026a20): no fade, no white noise
 ENG_WHITE = 0.39                    # (ENG_OCTAVES off) the octaves past the fade, as white noise
-PIXEL_FILTER = None                 # Cycles' pixel filter width; the engine takes one point per pixel
+PIXEL_FILTER = 0.01                 # Cycles' pixel filter width: one point per pixel, as the engine takes (None: Cycles' 1.5)
 ENG_BIAS = 0.0                      # added to the noise sum
 FBM_OCTAVE_SD = 0.25                # spread of one octave of Blender's unnormalised 3D noise on a plane
 FINE_U = 0.03                       # bound on the cube noise's quantile; trims lone bright cubes

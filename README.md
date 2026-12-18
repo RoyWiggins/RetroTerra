@@ -75,8 +75,10 @@ The light was fitted to the engine's own renders (run headless through the WebAs
   features, then, where it only partly covers, again with bumps down to the pixel. The bumps count
   at full strength in those slope tests, as in the engine. The engine shades one point per pixel,
   so those sub-pixel octaves come out as crisp single-pixel specks; Cycles averages each pixel and
-  blends it with its neighbours, which softens them. `PIXEL_FILTER` sets Cycles' pixel filter
-  width (0.01 gives one point per pixel, like the engine).
+  blends it with its neighbours, which softens them. So the importer sets Cycles' pixel filter
+  width to 0.01 (`PIXEL_FILTER`), one point per pixel like the engine: the specks then look like
+  the engine's, though FLIP scores the 29 views a little worse (0.146 to 0.149), since specks
+  that do not land on the same pixels count twice.
 - **Slope:** the engine measures slope as the height difference across one grid unit, on
   triangles split from each cell's (x+1, y) corner to its (x, y+1) corner. The importer splits its
   mesh the same way and reads that slope from a copy of the heights stored as a float image, so
