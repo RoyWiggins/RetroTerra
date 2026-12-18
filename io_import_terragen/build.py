@@ -82,7 +82,7 @@ BUMP_SHADE = 0.7                    # the bumps' tilt of the shading normal, tim
 # table as the cover, by differences 0.005 either side, at 2^(l-4) cycles per grid unit from the
 # layer's bump origin; the strength varies over the ground with a sum of that noise.
 ENGINE_BUMPS = True
-ANALYTIC_SUN = True                 # the sun on the land worked out in the shader, as the engine's (sun_light)
+ANALYTIC_SUN = False                # the sun on the land worked out in the shader, as the engine's (sun_light); off for now
 SUN_SHADOW_B = 0.125                # the engine's start of the walk over the point, grid units (0x1003c3f8)
 SUN_SHADOW_W = 0.1                  # grid units of height over which the land's shadow edge fades
 SHADER_SUN_K = 1.0                  # the shader's sun on the land, over the lamp's (FLIP)
