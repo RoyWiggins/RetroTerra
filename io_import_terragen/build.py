@@ -38,9 +38,9 @@ FBM_SD = 0.06           # 3D noise on a plane, roughness 0.7071, detail 6 to 11
 # the layer's smallest features (gpu3d.js): about 0.42 per axis per octave of bump amount.  The
 # same bumps, all octaves the pixel resolves, tilt the shading normal.
 BUMP_K = 0.42
-SLOPE_TEST_K = 0.25                 # the bumps' share in the layers' slope tests, times BUMP_K: point by
-                                    # point on one-layer scenes with sharp slope limits, 0.25 matched the
-                                    # engine's cover (1 counted the ground 5 to 12 points steeper)
+SLOPE_TEST_K = 1.0                  # the bumps' share in the layers' slope tests, times BUMP_K: the
+                                    # engine's own, once its roughness map is built (0.25 had been fitted
+                                    # point by point against a shading run that lacked it, so had weak bumps)
 
 
 # -------------------------------------------------------------------------------- helpers
@@ -1091,7 +1091,7 @@ def _haze_nodes(T, haze):
     M = 256.0 * haze['glow']
     ph = T.math('MULTIPLY', T.math('SUBTRACT', 1.0, T.math('EXPONENT', T.math('DIVIDE', T.math(
         'POWER', T.math('DIVIDE', haze['glow'], ang), haze['glow_power']), -M))), M)
-    lit = _air_lit(T, haze, geo, psep, d) if haze.get('shadow') else None
+    lit = _air_lit(T, haze, geo, psep, d) if haze.get('shadow') and haze['terms'] else None   # no haze: nothing to shadow
     sun_add = haze.get('sun_add') or [(0.0,) * 3] * len(haze['terms'])
     tau, add = [None] * 3, [None] * 3
     acc = lambda a, b: b if a is None else T.math('ADD', a, b)
