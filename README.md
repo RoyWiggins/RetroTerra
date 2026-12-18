@@ -35,6 +35,22 @@ Options: a coarser mesh (*Step*), smooth shading, layer edge softness, bump stre
 off or automatic, the sky as Terragen's colours, Blender's physical Sky Texture, or none, and
 distance haze.
 
+## Make a landscape
+
+Add > Terragen Landscape (in the 3D view) makes a new scene without Terragen: a terrain from
+Terragen's own Generate Terrain, ground cover from its surface map presets, the sky and haze
+from its atmosphere presets, a sun, water and clouds, built as an imported scene is.
+
+The generators are ported from the engine (`generate.py`): subdivide and displace (Terragen's
+default), Perlin, multi-Perlin and their ridged forms, with realism, smoothing, size of features,
+glaciation, canyonism and the Perlin origin. Seeds are the engine's: Terragen's random numbers
+come from Microsoft's C library, so the port uses the same generator, and the same seed and
+settings give exactly the same heights as the engine's, point by point, to the last bit of each
+32-bit height (checked against the WebAssembly engine for all five methods, several seeds, sizes
+from 129 to 513 points and changed settings; `tests/test_generate.py` keeps six of them). The
+sun can come from the atmosphere preset (the sunsets have a low sun) or be set by heading and
+altitude. The presets ship with the add-on in `presets/`.
+
 ## How close it is
 
 The light was fitted to the engine's own renders (run headless through the WebAssembly port):

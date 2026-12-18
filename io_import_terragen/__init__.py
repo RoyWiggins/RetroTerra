@@ -1,4 +1,5 @@
-"""Import Terragen Classic (0.9.x) scenes into Blender: File > Import > Terragen (.ter, .tgw).
+"""Import Terragen Classic (0.9.x) scenes into Blender: File > Import > Terragen (.ter, .tgw);
+or make a new one with Terragen's own terrain generator: Add > Terragen Landscape.
 
 A terrain (.ter) becomes a mesh in metres; a surface map (.srf) becomes its material; a world
 file (.tgw) and an atmosphere (.atm) set the sun, the sky, the water and the camera.  Files with
@@ -10,14 +11,14 @@ import bpy
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 from bpy_extras.io_utils import ImportHelper
 
-from . import build, formats
+from . import build, formats, landscape
 
 bl_info = {
     'name': 'Terragen Classic importer',
     'author': 'scratch-space',
     'version': (0, 1, 0),
     'blender': (4, 2, 0),
-    'location': 'File > Import > Terragen (.ter, .tgw)',
+    'location': 'File > Import > Terragen (.ter, .tgw); Add > Terragen Landscape',
     'description': 'Import Terragen 0.9 terrains, surface maps, worlds and atmospheres',
     'category': 'Import-Export',
 }
@@ -151,8 +152,10 @@ def menu_func_import(self, context):
 def register():
     bpy.utils.register_class(IMPORT_SCENE_OT_terragen)
     bpy.types.TOPBAR_MT_file_import.append(menu_func_import)
+    landscape.register()
 
 
 def unregister():
+    landscape.unregister()
     bpy.types.TOPBAR_MT_file_import.remove(menu_func_import)
     bpy.utils.unregister_class(IMPORT_SCENE_OT_terragen)
