@@ -100,7 +100,10 @@ COV_MEAN_GROWS = True               # its mean grows with them too (False: fixed
 # one-layer scene: the octaves down to about T / footprint follow the table exactly (the last two
 # fading out), and what is finer acts as white noise of spread ENG_WHITE in the same units.
 ENGINE_NOISE = True
-ENG_WHITE = 0.39
+ENG_OCTAVES = True                  # value_fbm's own octave count, floor(log2(4 w / footprint) + 0.01) + 1,
+                                    # w the terrain's width (0x10020290, 0x10026a20): no fade, no white noise
+ENG_WHITE = 0.39                    # (ENG_OCTAVES off) the octaves past the fade, as white noise
+PIXEL_FILTER = None                 # Cycles' pixel filter width; the engine takes one point per pixel
 ENG_BIAS = 0.0                      # added to the noise sum
 FBM_OCTAVE_SD = 0.25                # spread of one octave of Blender's unnormalised 3D noise on a plane
 FINE_U = 0.03                       # bound on the cube noise's quantile; trims lone bright cubes
@@ -470,8 +473,11 @@ def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, h
         sepg = G.node('ShaderNodeSeparateXYZ')
         G.link(G.inp['grid'], sepg.inputs[0])
         lv = G.math('LOGARITHM', G.math('DIVIDE', tsize, G.math('MAXIMUM', fpv, 1e-6)), 2.0) if fpv is not None else None
+        if ENG_OCTAVES and fpv is not None:
+            # the engine's last octave: floor(log2(4 w / fp) + 0.01), w the terrain's width in points
+            nlast = G.math('FLOOR', G.math('ADD', G.math('LOGARITHM', G.math('DIVIDE', 4.0 * terrain.w, G.math('MAXIMUM', fpv, 1e-6)), 2.0), 0.01))
         total = None
-        for k in range(16):
+        for k in range(22 if ENG_OCTAVES else 16):
             if lv is None and k > 10:
                 break
             f = 2.0 ** k
@@ -482,7 +488,9 @@ def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, h
                 iu, sm, _ = axis(G, u)
                 uv.append(G.math('ADD', iu, sm))
             v = lookup(G, img, uv[0], uv[1], 0)
-            if lv is not None:
+            if lv is not None and ENG_OCTAVES:
+                v = G.math('MULTIPLY', v, G.math('GREATER_THAN', G.math('ADD', nlast, 0.5), float(k)))
+            elif lv is not None:
                 w = G.math('MINIMUM', G.math('MAXIMUM', G.math('ADD', G.math('MULTIPLY', G.math('SUBTRACT', lv, float(k)), 0.5), 0.4), 0.0), 1.0)
                 v = G.math('MULTIPLY', v, w)
             total = v if total is None else G.math('ADD', total, v)
@@ -745,7 +753,8 @@ def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, h
         kk = (k / (1.0 + k)) / 0.5
         if ENGINE_NOISE:
             N = T.math('ADD', engine_noise(L.origin, fp), ENG_BIAS)
-            N = T.math('ADD', N, T.math('MULTIPLY', fine_noise(i), ENG_WHITE))
+            if not (ENG_OCTAVES and fp is not None):
+                N = T.math('ADD', N, T.math('MULTIPLY', fine_noise(i), ENG_WHITE))
             n = T.math('SUBTRACT', 0.5, T.math('MULTIPLY', N, kk / 4.0))
         elif COV_OCTAVES and fp is not None:
             # The engine's noise (value_fbm, 0x10020290) adds octaves of equal strength from
@@ -1979,6 +1988,11 @@ def render_settings(scene, s):
     if w > 0 and h > 0:
         scene.render.resolution_x, scene.render.resolution_y = w, h
         scene.render.resolution_percentage = 100
+    if PIXEL_FILTER is not None:
+        try:
+            scene.cycles.filter_width = PIXEL_FILTER
+        except AttributeError:
+            pass
     if s['pixel_aspect'] > 0:
         scene.render.pixel_aspect_x = 1.0
         scene.render.pixel_aspect_y = 1.0

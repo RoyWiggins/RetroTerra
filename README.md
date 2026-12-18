@@ -66,15 +66,17 @@ The light was fitted to the engine's own renders (run headless through the WebAs
 - **Surfaces:** layer coverage follows the engine's rule (a soft step of the layer's noise against
   coverage less its altitude and slope terms, with the layer's variation setting both), and the
   noise is the engine's own: a 128 × 128 table of its C library's random numbers after `srand(1)`,
-  blended smoothly between entries and summed over octaves from the terrain's size down to about
-  the pixel, at each layer's own origin from the `.srf` file (`ORIG` under its density settings).
-  Blender reads the table as an image, one lookup per octave, so each layer's patches land where
-  the engine puts them. The engine shades each layer at a point jittered within its pixel, which
-  adds fine noise on top; that is Blender's noise at the measured strength. As in the engine's
-  code, a layer with slope limits is tested twice: first with the parent's bumps down to its
-  smallest features, then, where it only partly covers, again with bumps down to the pixel. The
-  bumps count for a quarter of their strength in those slope tests, which matched the engine's
-  cover point by point on test scenes with sharp slope limits.
+  blended smoothly between entries and summed over the engine's own count of octaves,
+  floor(log2(4 × terrain width / pixel footprint) + 0.01) + 1 of equal weight, so the last two are
+  finer than the pixel (value_fbm, 0x10020290), at each layer's own origin from the `.srf` file
+  (`ORIG` under its density settings). Blender reads the table as an image, one lookup per
+  octave, so each layer's patches land where the engine puts them. As in the engine's code, a
+  layer with slope limits is tested twice: first with the parent's bumps down to its smallest
+  features, then, where it only partly covers, again with bumps down to the pixel. The bumps count
+  at full strength in those slope tests, as in the engine. The engine shades one point per pixel,
+  so those sub-pixel octaves come out as crisp single-pixel specks; Cycles averages each pixel and
+  blends it with its neighbours, which softens them. `PIXEL_FILTER` sets Cycles' pixel filter
+  width (0.01 gives one point per pixel, like the engine).
 - **Slope:** the engine measures slope as the height difference across one grid unit, on
   triangles split from each cell's (x+1, y) corner to its (x, y+1) corner. The importer splits its
   mesh the same way and reads that slope from a copy of the heights stored as a float image, so
