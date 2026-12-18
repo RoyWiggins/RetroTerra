@@ -242,8 +242,10 @@ mist in front of the shaded cliff is gone, and the mean to 0.159; terrain 3 unde
 `GrassAndSnow2` and `Clear_average` is a little worse (0.155 to 0.162).
 
 The sun on the land can be worked out in the shader, as the engine's light_terms does, with the
-lamp no longer lighting the terrain (`ANALYTIC_SUN`, off for now: it left the snowy slope of
-terrain 2 under `Standard_average` looking no closer to the engine's). Cycles gives no sun where the sun is behind the triangle
+lamp no longer lighting the terrain (`ANALYTIC_SUN`, on). Over the 29 views it changes
+little (0.1492 to 0.1494: 12 better, 13 worse); the snowy slope of terrain 2 under
+`Standard_average` gets a little closer (0.238 to 0.232), and close-up 2, a cliff with the sun
+behind its ridge, comes out lighter and more speckled than the engine's (0.144 to 0.196). Cycles gives no sun where the sun is behind the triangle
 itself, however far the bumps tilt the shading normal towards it, so grass on slopes turned from
 the sun came out far darker than the engine's (terrain 2 under `Standard_average`). The land's
 shadow is the engine's walk (shadow_toward_sun): from 0.125 grid units over the point towards
