@@ -9,7 +9,7 @@ sys.path.insert(0, os.path.join(HERE, '..', 'io_import_terragen'))
 import formats  # noqa: E402
 import atmosphere  # noqa: E402
 
-DIST = os.path.join(HERE, '..', '..', 'dist')
+DIST = os.path.join(HERE, '..', 'io_import_terragen', 'presets')   # Terragen's presets, shipped with the add-on
 
 
 def settings(atm):

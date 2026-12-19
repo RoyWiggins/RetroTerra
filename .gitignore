@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+*.blend
+*.blend1
+*.zip
+examples/*.png
+examples/*.log

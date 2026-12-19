@@ -1,6 +1,6 @@
 """Tests for the add-on's file readers (no Blender needed):
 
-    python3 -m unittest discover -s terragen_port/blender/tests -p 'test_*.py'
+    python3 -m unittest discover -s tests -p 'test_*.py'
 """
 import glob
 import math
@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.join(HERE, '..', 'io_import_terragen'))
 import formats  # noqa: E402
 import clouds  # noqa: E402
 
-DIST = os.path.join(HERE, '..', '..', 'dist')
+DIST = os.path.join(HERE, '..', 'io_import_terragen', 'presets')   # Terragen's presets, shipped with the add-on
 
 
 def make_ter(w, h, heights, scale=30.0, hscale=100, base=0):
