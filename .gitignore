@@ -6,3 +6,5 @@ __pycache__/
 examples/*.png
 examples/*.log
 tests/out/
+examples/*.npy
+examples/rainier_tiles/

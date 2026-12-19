@@ -46,6 +46,36 @@ sh examples/render_all.sh
 
 or one at a time: `python examples/scene_shapes.py shapes.png 1920 1080 64`.
 
+### Mount Rainier from public height data
+
+![Mount Rainier from the northwest](examples/renders/rainier.jpg)
+
+**Mount Rainier** (`scene_rainier.py`): USGS heights from the open AWS Terrain Tiles, 26 m apart
+over 53.5 km, seen from the northwest at 2,700 m, with forest below about 1,450 m, meadows to
+1,900 m and snow above about 1,950 m (GrassAndSnow2's layers with new heights) under the Standard
+atmosphere. `rainier_heights.py` fetches and stitches the heights first:
+
+```
+python examples/rainier_heights.py
+python examples/scene_rainier.py rainier.png 1920 1080 64
+```
+
+### A landscape built up layer by layer
+
+[![A frame of the animation: the ground cover coming in](examples/renders/layers.jpg)](examples/renders/layers.mp4)
+
+[`layers.mp4`](examples/renders/layers.mp4) (51 s) builds a landscape (seed 9, GrassAndSnow2, the
+Clear atmosphere) one piece at a time, seen from above a corner of the map: the heights level by
+level as subdivide and displace makes them, the canyons and glaciers pass, then each ground colour
+with its coverage noise one octave at a time (the octaves still to come held at their average),
+the bumps octave by octave, then the haze and sky light, the water and the clouds.
+`build_animation.py` renders the stills and `make_video.py` joins them with fades and captions:
+
+```
+python examples/build_animation.py stills 960 540 32
+python examples/make_video.py stills layers.mp4
+```
+
 ## Install
 
 Blender 4.2 or later. Zip the folder's contents, then in Blender use
@@ -120,7 +150,9 @@ imports a scene, prints what it made and renders it with Cycles.
 
 `tests/scenes/` holds the scenes the importer is checked against: the 29 views that NOTES.md
 scores (`views.txt`: islands, cliffs, sand, desert, steep slopes, skies, clouds, a sunset, water and
-every surface map and atmosphere preset) and 8 close-ups of grass and snow (`closeups.txt`). Each
+every surface map and atmosphere preset), 8 close-ups of grass and snow (`closeups.txt`) and Mount
+Rainier (`rainier`: the middle 26.8 km of the example's heights, 513 points 52 m apart, the most
+Terragen 0.9 renders, with its own `Rainier.srf`; FLIP 0.252). Each
 has its terrain (`.ter`), world file (`.tgw`), surface map and atmosphere, and `engine.png`, the
 Terragen engine's own 640 × 480 render of it. `tests/compare.py` renders them in Blender and scores
 each against the engine's render with NVIDIA's [FLIP](https://github.com/NVlabs/flip) (lower is
@@ -129,7 +161,7 @@ closer; `pip install flip-evaluator`):
 ```
 MASK=1 python tests/compare.py mytag              # the 29 views, 320 x 240 at 16 samples
 MASK=1 python tests/compare.py mytag --closeups   # the close-ups
-MASK=1 python tests/compare.py mytag t2a sunset1  # some of them
+MASK=1 python tests/compare.py mytag t2a rainier  # some of them
 ```
 
 It prints each view's score and the mean, and writes side-by-side panels (engine, Blender, FLIP's
