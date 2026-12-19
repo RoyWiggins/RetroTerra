@@ -1,13 +1,50 @@
-# Terragen scenes in Blender
+# RetroTerra: Terragen scenes in Blender
 
 `io_import_terragen` is a Blender add-on that imports a Terragen Classic (0.9) scene so it can be
 rendered with Cycles or Eevee: the terrain, its surface layers, the sun, the sky and haze, the
-water and the camera.
+clouds, the water and the camera. It can also make new landscapes with Terragen's own terrain
+generator, surface maps and atmospheres, without Terragen. Its terrain generator, noise, water,
+clouds, haze and light are ported from Terragen's own code (lifted from the original engine and
+checked against it), so a scene comes out close to how Terragen itself drew it.
 
 ![The engine's render and Blender's, side by side](comparison.jpg)
 
-*Left: the Terragen engine (this repo's WebAssembly port). Right: the same files imported into
-Blender 5.3 and rendered with Cycles. The surface is an approximation (see below).*
+*Left: the Terragen engine (a WebAssembly port of the original). Right: the same files imported
+into Blender 5.3 and rendered with Cycles.*
+
+## Example renders
+
+Four scenes made with the add-on's landscapes, each with a few objects of Blender's own added. The
+scripts that build and render them are in [`examples/`](examples/).
+
+![A spacecraft over a Martian plain](examples/renders/spacecraft.jpg)
+
+**Spacecraft** (`scene_spacecraft.py`): a craft hovering over a Martian plain at dawn (the
+MartianPlain2 surface and Mars6dawn air), its lights on the dust below and a landing beam
+through a thin dust cloud.
+
+![A lighthouse in a misty lake](examples/renders/lighthouse.jpg)
+
+**Lighthouse** (`scene_lighthouse.py`): a lighthouse on an island in a misty lake at dusk (the
+LowMist atmosphere), its lamp sweeping two beams through a layer of volume mist.
+
+![Metal shapes over a mountain lake](examples/renders/shapes.jpg)
+
+**Shapes** (`scene_shapes.py`): mirrored spheres, tori and a torus knot floating over a mountain
+lake under a clear sky (GrassAndSnow2 and Clear), reflecting the snowy hills and each other.
+
+![Sky lanterns over a lake at sunset](examples/renders/lanterns.jpg)
+
+**Lanterns** (`scene_lanterns.py`): paper sky lanterns rising over a lake at sunset (the Sunset
+atmosphere), lighting one another and shining back from the water, a few afloat.
+
+To render them (1920 × 1080) with Blender's Python module (`pip install bpy`):
+
+```
+sh examples/render_all.sh
+```
+
+or one at a time: `python examples/scene_shapes.py shapes.png 1920 1080 64`.
 
 ## Install
 
@@ -15,7 +52,7 @@ Blender 4.2 or later. Zip the folder's contents, then in Blender use
 Edit > Preferences > Get Extensions > Install from Disk (the arrow menu at the top right):
 
 ```
-cd terragen_port/blender/io_import_terragen && zip -r ../io_import_terragen.zip . -x '__pycache__/*'
+cd io_import_terragen && zip -r ../io_import_terragen.zip . -x '__pycache__/*'
 ```
 
 ## Use
@@ -53,7 +90,9 @@ altitude. The presets ship with the add-on in `presets/`.
 
 ## How close it is
 
-The light was fitted to the engine's own renders (run headless through the WebAssembly port):
+Everything was checked against the engine's own renders (run headless through a WebAssembly
+port of it, and a native build). Hex addresses such as 0x1001d430 name functions in Terragen 0.9's
+`Terragen.dll`, which is not part of this repository:
 
 - **Sky and haze:** ported from the engine's own code (`atmosphere.py`). The engine has no separate
   sky: a sky pixel is the haze along its ray, marched in 64 grid unit steps from the top of the air
@@ -322,10 +361,10 @@ Not done or not checked:
 ## Tests
 
 ```
-python3 -m unittest discover -s terragen_port/blender/tests -p 'test_*.py'
+python3 -m unittest discover -s tests -p 'test_*.py'
 ```
 
-reads a made-up terrain and world, and every `.srf` and `.atm` in `dist/`. With Blender's Python
+reads a made-up terrain and world, and every `.srf` and `.atm` preset in `io_import_terragen/presets/`. With Blender's Python
 (the `bpy` module, or `blender --background --python`):
 
 ```
