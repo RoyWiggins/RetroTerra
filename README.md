@@ -141,10 +141,16 @@ The light was fitted to the engine's own renders (run headless through the WebAs
   from the atmosphere's seed. `clouds.py` repeats the engine's steps and its C library's random
   numbers, so the pattern is the engine's to the byte. The importer lays it on a sheet at the
   layer's altitude, centred on the terrain and curving down with the engine's planet (32 times
-  the terrain's size), and shades it with the engine's formula (the cloud shader at 0x1001d430):
-  thickness from the pattern, bias, contrast and depth; light through it 0.99 to the power of the
-  thickness; lit by the sun, brightest looking towards it, and by the sky. Like the engine's it
-  casts no shadows. *Clouds* in the import options turns it on or off.
+  the terrain's size), and shades it as the engine's cloud shader does (0x1001d430, read from the
+  code and checked against the engine's own log under `Sunset`): thickness from the pattern plus
+  the engine's turbulence (its own 2D noise and gradient table, down to the size of the engine's
+  cloud polygons there), bias, contrast and depth; light through it 0.99 to the power of the
+  thickness; the sun's light through the cloud from the engine's march up through the layer
+  towards the sun (0x1001d020: up to 128 steps, sampled here at 16 points, with the
+  turbulence's mean in place of its own along the way, within a percent of the engine's); lit by
+  the sun, in the atmosphere's own sun colour at the layer's height (so reddened at sunset),
+  brightest looking towards it, and by the sky, all times the haze colour, as the engine does.
+  Like the engine's it casts no shadows. *Clouds* in the import options turns it on or off.
 
 Scored with NVIDIA's FLIP (0 is identical) at 320 × 240 against the engine:
 
@@ -292,8 +298,8 @@ Not done or not checked:
   Blender 4.2 itself.
 - No planet curvature for the terrain (the `.ter` file's
   curvature flag is read but ignored); the clouds do curve down with the planet, as the engine's
-  do. The clouds' small-scale texture is Blender's noise in place of the engine's own, and how
-  much a cloud shades itself is fitted (the engine marches the sun's ray through the layer).
+  do. The clouds are drawn per pixel where the engine flat-shades small polygons; how big those
+  polygons are (which sets how fine the turbulence goes) is measured, not ported.
 - The engine's air is shadowed by the terrain (its atmospheric shadows); here the air is lit
   throughout. The haze on surfaces takes the sun's colour at one height for the whole scene, and
   the sky is baked from the camera's position, so it does not change if the camera moves. The

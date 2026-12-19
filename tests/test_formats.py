@@ -190,6 +190,38 @@ class TestClouds(unittest.TestCase):
     def test_planet_radius(self):
         self.assertEqual(clouds.planet_radius(257), 8192.0)
 
+    # the engine's own values, logged in its cloud shader (0x1001d430) rendering Sunset.atm with
+    # the sunset1 world (sun at heading -30, 10 degrees up): view direction, the cloud polygon's
+    # cell coordinates and size, its density (CloudDensity), slant and light through towards the sun
+    SUNSET = [
+        (0.769347, 0.633109, 0.085312, 296.5, 283.0, 0.5, 27.6101, 1.00018, 0.007426),
+        (0.359808, 0.923228, 0.134866, 264.75, 285.0, 0.25, 7.6282, 1.00018, 0.054741),
+        (0.612854, 0.781574, 0.116413, 279.5, 283.0, 0.25, 35.239, 1.00018, 0.086526),
+        (0.214821, 0.939519, 0.266752, 253.875, 266.375, 0.125, 20.1261, 1.00017, 0.079474),
+        (0.15007, 0.986174, 0.070288, 259.0, 312.5, 0.5, 4.3877, 1.00018, 0.219681),
+        (0.234606, 0.948804, 0.211496, 255.75, 272.25, 0.125, 46.4876, 1.00018, 0.082741),
+    ]
+
+    def _sunset(self):
+        a = formats.read_chunks(os.path.join(DIST, 'Sunset.atm'))
+        c = formats.scene_settings(None, None, a)['clouds']
+        D, small = clouds.generate(c['seed'], c['persistence'], c['feature'])
+        return c, D, small
+
+    def test_density_is_the_engines(self):
+        c, D, small = self._sunset()
+        for ux, uy, uz, X, Y, size, den, slant, sun_t in self.SUNSET:
+            self.assertAlmostEqual(float(clouds.density(D, small, X, Y, 1.0 / size)), den, delta=0.1)
+
+    def test_sun_march_is_the_engines(self):
+        import math
+        c, D, small = self._sunset()
+        sun = formats.sun_direction(-30.0, 10.0)
+        for ux, uy, uz, X, Y, size, den, slant, sun_t in self.SUNSET:
+            r = float(clouds.sun_march(D, small, c, [X], [Y], ([ux], [uy], [uz]), sun, c['size'] / clouds.CELLS)[0])
+            got = 0.99 ** (r * 0.25 * slant / math.hypot(math.hypot(sun[0] - ux, sun[1] - uy), 1.0))
+            self.assertAlmostEqual(got, sun_t, delta=0.002)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1543,15 +1543,89 @@ def build_water(name, terrain, s, collection, haze=None, pixel_angle=None):
 
 # ----------------------------------------------------------------------------------- clouds
 CLOUD_MESH = 192          # quads across the cloud layer's mesh (it curves with the planet)
-CLOUD_OCTAVES = (1.0, 1.7, 2.89, 4.913)   # the engine's turbulence steps by 1.7 (0x10020b00)
-CLOUD_NOISE_K = 0.676     # Blender's 2D noise, scaled to the engine's Perlin noise (std 0.211)
-CLOUD_MARCH = True        # shade the clouds by the engine's march towards the sun (build_clouds)
-CLOUD_MARCH_N = 6         # ... sampled at this many points
-CLOUD_MARCH_K = 4.0       # ... its shade over the engine's as read (FLIP over four sky views: 4 of 1, 2, 4, 6, 8)
-CLOUD_SHADOW = 1.0        # how much a cloud shades itself from the sun (fitted)
-CLOUD_SLANT = 1.0         # how the self-shading grows as the sun sinks (fitted)
-CLOUD_SUN = 1.0           # sunlight on the clouds, over the engine's (fitted)
-CLOUD_AMB = 1.0           # sky light on the clouds, over the engine's (fitted)
+CLOUD_ENGINE = True       # shade the clouds as the engine's CloudShade (0x1001d430) does: its own noise,
+                          # its march towards the sun and its colour; False: the earlier fitted version
+CLOUD_TURB_OCTAVES = 7    # the most turbulence octaves (1.7 apart) drawn on the layer
+CLOUD_QUAD_K = 3.0        # the engine's cloud polygons, 2^floor(log2(k * pixel size)) cells across,
+                          # measured (65% of them under Sunset); their size is the turbulence's limit
+CLOUD_MARCH_N = 16        # points sampled along the engine's march towards the sun (up to 128 steps)
+CLOUD_OCTAVES = (1.0, 1.7, 2.89, 4.913)   # (CLOUD_ENGINE off) the engine's turbulence steps by 1.7
+CLOUD_NOISE_K = 0.676     # (CLOUD_ENGINE off) Blender's 2D noise, scaled to the engine's Perlin noise
+CLOUD_MARCH = True        # (CLOUD_ENGINE off) shade the clouds by a march towards the sun
+CLOUD_MARCH_K = 4.0       # (CLOUD_ENGINE off) its shade over the engine's as read, fitted
+CLOUD_SHADOW = 1.0        # (sun below the horizon) how much a cloud shades itself from the sun
+CLOUD_SLANT = 1.0         # (sun below the horizon) how the self-shading grows as the sun sinks
+CLOUD_SUN = 1.0           # (CLOUD_ENGINE off) sunlight on the clouds, over the engine's
+CLOUD_AMB = 1.0           # (CLOUD_ENGINE off) sky light on the clouds, over the engine's
+
+
+def _noise2_gradient_image():
+    """The engine's 2D noise gradients (generate.noise2) as a 256 x 256 float image: texel
+    (bx, by) holds the gradient at lattice point (bx, by), g2[p[p[bx] + by]]."""
+    import numpy as np
+    from . import generate
+    name = 'Terragen noise gradients'
+    img = bpy.data.images.get(name)
+    if img is not None and tuple(img.size) == (256, 256):
+        return img
+    p, g = generate.perlin_tables()
+    bx = np.arange(256)
+    G = g[p[p[bx][None, :] + bx[:, None]]]
+    img = bpy.data.images.new(name, 256, 256, alpha=False, float_buffer=True)
+    try:
+        img.colorspace_settings.name = 'Non-Color'
+    except TypeError:
+        pass
+    if hasattr(img, 'use_half_precision'):
+        img.use_half_precision = False
+    px = np.zeros((256, 256, 4), np.float32)
+    px[..., 0], px[..., 1], px[..., 3] = G[..., 0], G[..., 1], 1.0
+    img.pixels.foreach_set(px.ravel())
+    img.file_format = 'OPEN_EXR'
+    try:
+        img.pack()
+    except RuntimeError:
+        pass
+    return img
+
+
+def _cloud_turbulence_group(T, name, x, y, lim):
+    """The engine's turbulence (0x10020b00, clouds.turbulence) at (x, y): octaves f = 1, 1.7 ...
+    while f <= lim of (|noise2(f p)| - 0.225) / sqrt(f), noise2 being Perlin's 2D noise from the
+    engine's gradient table, as nodes in a group of their own."""
+    import numpy as np
+    G = T.group(name, [('x', 'FLOAT', x), ('y', 'FLOAT', y), ('lim', 'FLOAT', lim)])
+    img = _noise2_gradient_image()
+    tot = None
+    f = np.float32(1.0)
+    for k in range(CLOUD_TURB_OCTAVES):
+        fk = float(f)
+        xf, yf = G.math('MULTIPLY', G.inp['x'], fk), G.math('MULTIPLY', G.inp['y'], fk)
+        bx, by = G.math('FLOOR', xf), G.math('FLOOR', yf)
+        fx, fy = G.math('SUBTRACT', xf, bx), G.math('SUBTRACT', yf, by)
+
+        def grad(i, j):
+            uv = G.node('ShaderNodeCombineXYZ')
+            G.link(G.math('DIVIDE', G.math('ADD', bx, i + 0.5), 256.0), uv.inputs[0])
+            G.link(G.math('DIVIDE', G.math('ADD', by, j + 0.5), 256.0), uv.inputs[1])
+            tex = G.node('ShaderNodeTexImage', image=img, interpolation='Closest', extension='REPEAT')
+            G.link(uv.outputs[0], tex.inputs['Vector'])
+            sp = G.node('ShaderNodeSeparateXYZ')
+            G.link(tex.outputs['Color'], sp.inputs[0])
+            dx = G.math('SUBTRACT', fx, float(i)) if i else fx
+            dy = G.math('SUBTRACT', fy, float(j)) if j else fy
+            return G.math('ADD', G.math('MULTIPLY', sp.outputs[0], dx), G.math('MULTIPLY', sp.outputs[1], dy))
+
+        def scurve(t):
+            return G.math('MULTIPLY', G.math('MULTIPLY', t, t), G.math('SUBTRACT', 3.0, G.math('MULTIPLY', t, 2.0)))
+
+        sx, sy = scurve(fx), scurve(fy)
+        nz = G.mix_f(sy, G.mix_f(sx, grad(0, 0), grad(1, 0)), G.mix_f(sx, grad(0, 1), grad(1, 1)))
+        t = G.math('MULTIPLY', G.math('SUBTRACT', G.math('ABSOLUTE', nz), 0.225), 1.0 / math.sqrt(fk))
+        t = G.math('MULTIPLY', t, G.math('GREATER_THAN', G.inp['lim'], fk * (1.0 - 1e-6)))
+        tot = t if tot is None else G.math('ADD', tot, t)
+        f = np.float32(f * np.float32(1.7))
+    return G.finish([('turb', tot)])['turb']
 
 
 def _cloud_image(name, D, n):
@@ -1575,7 +1649,7 @@ def _cloud_image(name, D, n):
     return img
 
 
-def build_clouds(name, terrain, s, collection, haze=None):
+def build_clouds(name, terrain, s, collection, haze=None, pixel_angle=None):
     """Terragen's cloud layer (see clouds.py): a sheet at the layer's altitude, curved down with
     the planet, showing the engine's own cloud pattern.  Following the engine's cloud shader
     (0x1001d430, its flat-layer branch): with q = max(0, pattern + bias), the layer is
@@ -1643,7 +1717,7 @@ def build_clouds(name, terrain, s, collection, haze=None):
         T.link(tex.outputs['Color'], sc.inputs[0])
         return sc.outputs[0]
 
-    def density(u, v, octaves=CLOUD_OCTAVES):
+    def density(u, v, octaves=CLOUD_OCTAVES, lim=None):
         # the pattern, linear over each cell's two triangles (split as the terrain's are)
         i, j = T.math('FLOOR', u), T.math('FLOOR', v)
         fu, fv = T.math('SUBTRACT', u, i), T.math('SUBTRACT', v, j)
@@ -1654,6 +1728,10 @@ def build_clouds(name, terrain, s, collection, haze=None):
         hi = T.math('ADD', d11, T.math('ADD', T.math('MULTIPLY', T.math('SUBTRACT', d01, d11), T.math('SUBTRACT', 1.0, fu)),
                                         T.math('MULTIPLY', T.math('SUBTRACT', d10, d11), T.math('SUBTRACT', 1.0, fv))))
         den = T.mix_f(T.math('GREATER_THAN', T.math('ADD', fu, fv), 1.0), lo, hi)
+        if CLOUD_ENGINE:
+            # CloudDensity (0x1001cd40): plus small times the engine's turbulence at (2 u, 2 v)
+            turb = _cloud_turbulence_group(T, name + ' turbulence', T.math('MULTIPLY', u, 2.0), T.math('MULTIPLY', v, 2.0), lim)
+            return T.math('ADD', den, T.math('MULTIPLY', turb, small))
         # plus turbulence at twice the cell rate: sum of (|perlin(f p)| - 0.225) / sqrt(f)
         turb = None
         for k, f in enumerate(octaves):
@@ -1672,27 +1750,86 @@ def build_clouds(name, terrain, s, collection, haze=None):
             turb = t if turb is None else T.math('ADD', turb, t)
         return T.math('ADD', den, T.math('MULTIPLY', turb, small))
 
-    den = density(u, v)
+    geo = T.node('ShaderNodeNewGeometry')
+    vsep = T.node('ShaderNodeSeparateXYZ')
+    T.link(geo.outputs['Incoming'], vsep.inputs[0])
+    vx, vy, vz = [T.math('MULTIPLY', vsep.outputs[k], -1.0) for k in range(3)]   # the view, camera to cloud
+    vslant = 1.0
+    lim = T.val(16.0)
+    if CLOUD_ENGINE:
+        # the engine's slant term (CloudShade): sqrt(1 + (view.xy / (altitude - camera height))^2)
+        h0 = alt - s['camera'][2] / scale
+        h0 = math.copysign(max(abs(h0), 1.0), h0)
+        vslant = T.math('SQRT', T.math('ADD', 1.0, T.math('DIVIDE', T.math('ADD', T.math('MULTIPLY', vx, vx), T.math('MULTIPLY', vy, vy)),
+                                                                  h0 * h0)))
+        if pixel_angle:
+            # the turbulence goes down to the engine's cloud polygon there (its limit is 1 / size)
+            camd = T.node('ShaderNodeCameraData')
+            fp = T.math('MAXIMUM', T.math('MULTIPLY', _sock(camd.outputs, 'View Distance'), pixel_angle * CLOUD_QUAD_K / (scale * cell)), 1e-6)
+            lim = T.math('POWER', 2.0, T.math('MULTIPLY', T.math('FLOOR', T.math('LOGARITHM', fp, 2.0)), -1.0))
+    den = density(u, v, lim=lim)
     inside = T.math('MULTIPLY', T.math('MULTIPLY', T.math('GREATER_THAN', u, 0.0), T.math('GREATER_THAN', v, 0.0)),
                     T.math('MULTIPLY', T.math('LESS_THAN', u, n - 0.001), T.math('LESS_THAN', v, n - 0.001)))
     q = T.math('MULTIPLY', T.math('MAXIMUM', T.math('ADD', den, float(c['bias'])), 0.0), inside)
     thick = T.math('MULTIPLY', T.math('MULTIPLY', T.math('SQRT', T.math('MULTIPLY', q, 1.0 / 256.0)), q),
                    c['contrast'] * c['depth'])
+    if CLOUD_ENGINE:
+        thick = T.math('MULTIPLY', thick, vslant)
     ln99 = math.log(0.99)
     trans = T.math('EXPONENT', T.math('MULTIPLY', thick, ln99))
     # the sun's light crosses more of the layer the lower it is (normalised to 30 degrees up)
-    slant = (0.5 / max(math.sin(math.radians(s['sun_alt'])), 0.05)) ** CLOUD_SLANT
-    geo = T.node('ShaderNodeNewGeometry')
+    slant = (0.5 / max(math.sin(math.radians(s['sun_alt'])), 0.05)) ** CLOUD_SLANT   # (sun below the horizon)
     sd = formats.sun_direction(s['sun_heading'], s['sun_alt'])
-    if CLOUD_MARCH and sd[2] > 0.01:
+    if CLOUD_ENGINE and sd[2] > 0.01:
+        # CloudMarch's flat-layer branch (0x1001d020, clouds.sun_march): from depth
+        # z0 = -view.z / cell (within half the layer's depth) up to its top in steps of sun.z / 8,
+        # the sum of density + bias at points stepping (sun - view).xy / 8 cells sideways (at most
+        # 128), times contrast / 8; the light through is 0.99 ** (that * slant / 4 /
+        # |(sun - view).xy, 1|).  Sampled here at CLOUD_MARCH_N points along the path, from the
+        # pattern (bilinear) and the turbulence's mean at the march's limit of 8, which over so many
+        # steps is the engine's own to within a percent (checked against its log under Sunset)
+        half = c['depth'] / 2.0
+        z0 = T.math('MINIMUM', T.math('MAXIMUM', T.math('DIVIDE', vz, -cell), -half), half)
+        dz = sd[2] / 8.0
+        steps = T.math('MINIMUM', T.math('CEIL', T.math('DIVIDE', T.math('SUBTRACT', half, z0), dz)), 128.0)
+        vzs = T.math('ADD', vz, T.math('MULTIPLY', T.math('SIGN', vz), 1e-6))
+        x0 = T.math('ADD', u, T.math('MULTIPLY', T.math('DIVIDE', vx, vzs), z0))
+        y0 = T.math('ADD', v, T.math('MULTIPLY', T.math('DIVIDE', vy, vzs), z0))
+        ex, ey = T.math('SUBTRACT', sd[0], vx), T.math('SUBTRACT', sd[1], vy)
+        ox, oy = T.math('MULTIPLY', ex, 1.0 / 8.0), T.math('MULTIPLY', ey, 1.0 / 8.0)
+        const = float(c['bias']) + small * clouds.turbulence_mean(8.0)
+        K = CLOUD_MARCH_N
+        Gm = T.group(name + ' march', [('x0', 'FLOAT', x0), ('y0', 'FLOAT', y0), ('ox', 'FLOAT', ox),
+                                       ('oy', 'FLOAT', oy), ('steps', 'FLOAT', steps)])
+        tot = None
+        for k in range(K):
+            jk = Gm.math('SUBTRACT', Gm.math('MULTIPLY', Gm.inp['steps'], (k + 0.5) / K), 0.5)
+            xk = Gm.math('ADD', Gm.inp['x0'], Gm.math('MULTIPLY', jk, Gm.inp['ox']))
+            yk = Gm.math('ADD', Gm.inp['y0'], Gm.math('MULTIPLY', jk, Gm.inp['oy']))
+            vec = Gm.node('ShaderNodeCombineXYZ')
+            Gm.link(Gm.math('DIVIDE', Gm.math('ADD', xk, 0.5), float(n + 1)), vec.inputs[0])
+            Gm.link(Gm.math('DIVIDE', Gm.math('ADD', yk, 0.5), float(n + 1)), vec.inputs[1])
+            tex = Gm.node('ShaderNodeTexImage', image=img, interpolation='Linear', extension='EXTEND')
+            Gm.link(vec.outputs[0], tex.inputs['Vector'])
+            sc_ = Gm.node('ShaderNodeSeparateColor')
+            Gm.link(tex.outputs['Color'], sc_.inputs[0])
+            ins = Gm.math('MULTIPLY', Gm.math('MULTIPLY', Gm.math('GREATER_THAN', xk, -1e-6), Gm.math('GREATER_THAN', yk, -1e-6)),
+                          Gm.math('MULTIPLY', Gm.math('LESS_THAN', xk, float(n)), Gm.math('LESS_THAN', yk, float(n))))
+            val = Gm.math('MULTIPLY', Gm.math('ADD', sc_.outputs[0], const), ins)
+            tot = val if tot is None else Gm.math('ADD', tot, val)
+        tot = Gm.finish([('sum', Gm.math('DIVIDE', Gm.math('MULTIPLY', tot, Gm.inp['steps']), float(K)))])['sum']
+        tot.node.name = tot.node.label = 'Cloud march'
+        steps.node.name = steps.node.label = 'Cloud steps'
+        lenxy = T.math('SQRT', T.math('ADD', T.math('ADD', T.math('MULTIPLY', ex, ex), T.math('MULTIPLY', ey, ey)), 1.0))
+        tau = T.math('DIVIDE', T.math('MULTIPLY', T.math('MAXIMUM', T.math('MULTIPLY', tot, c['contrast'] / 8.0), 0.0),
+                                      T.math('MULTIPLY', vslant, 0.25)), lenxy)
+        sun_t = T.math('EXPONENT', T.math('MULTIPLY', tau, ln99))
+    elif CLOUD_MARCH and sd[2] > 0.01 and not CLOUD_ENGINE:
         # the engine's flat layer (0x1001d430 with 0x1001d020): from height z0 = -view.z / 8 in a
         # slab of half thickness q depth / 256, steps of (sun - view) / 8 (cells, sideways) and
         # sun.z / 8 (up) to depth / 2, summing max(density, 0) where the step is inside the slab,
         # times contrast / 8; the light through is 0.99 ** (sum * 0.25 / |(sun - view).xy, 1|).
         # Sampled here at CLOUD_MARCH_N points along that path
-        vsep = T.node('ShaderNodeSeparateXYZ')
-        T.link(geo.outputs['Incoming'], vsep.inputs[0])
-        vx, vy, vz = [T.math('MULTIPLY', vsep.outputs[k], -1.0) for k in range(3)]   # the view
         half = c['depth'] / 2.0
         z0 = T.math('MINIMUM', T.math('MAXIMUM', T.math('MULTIPLY', vz, -1.0 / 8.0), -half), half)
         dz = sd[2] / 8.0
@@ -1726,21 +1863,36 @@ def build_clouds(name, terrain, s, collection, haze=None):
     phase = T.math('MULTIPLY', T.math('SUBTRACT', 1.0, T.math('EXPONENT', T.math('DIVIDE', glow, -256.0))), 256.0)
     # light, in this importer's units: the engine's 1.5 * sun is the Blender sun's E / pi, and
     # the engine's other light terms (toward, up, away) are in its units, SUN_K / 1.2 of ours
-    if ENGINE_ATMOSPHERE:
-        dm = sun_dimming(s, terrain, alt)
-    else:
-        dm = [t * d * 0.9 / 0.8 for t, d in zip(sun_transmittance(s['sun_alt']), atmosphere_dim(s))]
-    sunc = [SUN_K * s['sun_strength'] / 1.5 * s['sun_colour'][k] * dm[k] * FIT_LIGHT for k in range(3)]
     u0 = SUN_K / 1.2 * FIT_LIGHT
     sl = s['sky_light_scale']
+    if CLOUD_ENGINE and ENGINE_ATMOSPHERE:
+        # CloudShade: (strength * sun colour at the layer * glow * sun_t + toward * sun_t + rest)
+        # times the haze colour, the sun's colour being the atmosphere's at the layer's altitude
+        # (sun_colour_at, 0x1001a100), all in the engine's units (u0 of this importer's)
+        from . import atmosphere
+        sca = atmosphere.Atmosphere(s, terrain.w, terrain.h, terrain.scale).sun_colour(alt)
+        sunc = [u0 * s['sun_strength'] * sca[k] for k in range(3)]
+        tint_k = list(s['haze_colour'])
+        ks, ka = 1.0, 1.0
+    else:
+        if ENGINE_ATMOSPHERE:
+            dm = sun_dimming(s, terrain, alt)
+        else:
+            dm = [t * d * 0.9 / 0.8 for t, d in zip(sun_transmittance(s['sun_alt']), atmosphere_dim(s))]
+        sunc = [SUN_K * s['sun_strength'] / 1.5 * s['sun_colour'][k] * dm[k] * FIT_LIGHT for k in range(3)]
+        tint_k = [0.5, 0.5, 0.5]
+        ks, ka = CLOUD_SUN, CLOUD_AMB
     lit = T.math('MULTIPLY', phase, sun_t)
     comb = T.node('ShaderNodeCombineXYZ')
     for k, axis in enumerate('XYZ'):
         toward = u0 * sl * s['sky_light_toward'][k]
         rest = u0 * sl * (s['sky_light_up'][k] + s['sky_light_away'][k])
-        col = T.math('ADD', T.math('MULTIPLY', lit, 0.5 * CLOUD_SUN * sunc[k]),
-                     T.math('MULTIPLY', T.math('ADD', T.math('MULTIPLY', sun_t, toward), rest), 0.5 * CLOUD_AMB))
+        col = T.math('ADD', T.math('MULTIPLY', lit, tint_k[k] * ks * sunc[k]),
+                     T.math('MULTIPLY', T.math('ADD', T.math('MULTIPLY', sun_t, toward), rest), tint_k[k] * ka))
         T.link(col, comb.inputs[axis])
+    for sock, lab in ((trans, 'Cloud trans'), (sun_t, 'Cloud sun_t'), (phase, 'Cloud phase')):
+        sock.node.name = sock.node.label = lab
+    comb.name = comb.label = 'Cloud colour'
     em = T.node('ShaderNodeEmission')
     HZ = _haze_nodes(T, haze) if haze and haze.get('engine') else None
     T.link(tint(T, comb.outputs[0], HZ), em.inputs['Color'])
@@ -2237,7 +2389,8 @@ def import_scene(context, terrain, layers=None, world=None, atmosphere=None, nam
         made['water'] = build_water(name + ' water', terrain, s, coll, hz,
                                      2.0 / (max(s['zoom'], 1e-3) * max(s['image'][0], 1)))
     if clouds == 'ON' or (clouds == 'AUTO' and s['clouds_on'] and sky == 'TERRAGEN'):
-        made['clouds'] = build_clouds(name + ' clouds', terrain, s, coll, hz)
+        made['clouds'] = build_clouds(name + ' clouds', terrain, s, coll, hz,
+                                      2.0 / (max(s['zoom'], 1e-3) * max(s['image'][0], 1)))
     sun_ob = None
     if sun:
         sun_ob = made['sun'] = build_sun(name + ' sun', s, coll, terrain)
