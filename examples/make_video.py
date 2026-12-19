@@ -2,6 +2,10 @@
 its caption.  Stills that look the same as the one before are left out.
 
     python examples/make_video.py STILLS_DIR OUT.mp4
+    python examples/make_video.py FRAMES_DIR OUT.mp4 --plain FPS
+
+--plain: every frame once, FPS a second (sweep_cover.py's frames), blended up to 30 a second,
+with a short hold at the start and end of each caption's run; no frames are left out.
 """
 import glob
 import json
@@ -14,16 +18,21 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 SRC, OUT = sys.argv[1], sys.argv[2]
+PLAIN = '--plain' in sys.argv
+RATE = float(sys.argv[sys.argv.index('--plain') + 1]) if PLAIN else None
 FPS = 30
 TMP = OUT + '.frames'
 shutil.rmtree(TMP, ignore_errors=True)
 os.makedirs(TMP)
 
 stills = []
+TOPIC = {}
 for p in sorted(glob.glob(os.path.join(SRC, 'step_*.png'))):
-    lab = json.load(open(p[:-4] + '.json'))['label']
+    meta = json.load(open(p[:-4] + '.json'))
+    lab = meta['label']
+    TOPIC[len(stills)] = meta.get('topic', lab)
     im = np.asarray(Image.open(p).convert('RGB')).astype(np.float32)
-    if stills and np.abs(im - stills[-1][1]).mean() < 0.25:
+    if not PLAIN and stills and np.abs(im - stills[-1][1]).mean() < 0.25:
         print('same as the one before, left out:', lab)
         continue
     stills.append((lab, im))
@@ -63,7 +72,7 @@ def caption(arr, lab):
     th = font.size
     d.rectangle([0, H - th - 2 * pad, tw + 2 * pad, H], fill=(0, 0, 0, 120))
     d.text((pad, H - th - pad - th * 0.15), lab, font=font, fill=(255, 255, 255, 255))
-    t = 'RetroTerra: building a Terragen landscape'
+    t = os.environ.get('TITLE', 'RetroTerra: building a Terragen landscape')
     d.text((W - d.textlength(t, font=small) - pad, pad * 0.6), t, font=small, fill=(40, 40, 60, 200))
     return im
 
@@ -77,7 +86,31 @@ def emit(img):
     k += 1
 
 
-for i, (lab, im) in enumerate(stills):
+def plain():
+    """each frame for 30 / RATE output frames, blended into the next; a sweep's first and last
+    frame (where its caption's setting changes) held half a second"""
+    per = FPS / RATE
+    acc = 0.0
+    for i, (lab, im) in enumerate(stills):
+        topic = TOPIC[i]
+        first = i == 0 or TOPIC[i - 1] != topic
+        if first:
+            for _ in range(int(FPS * 0.6)):
+                emit(caption(im, lab))
+        nxt = stills[i + 1][1] if i + 1 < len(stills) and TOPIC[i + 1] == topic else im
+        acc += per
+        n = int(acc)
+        acc -= n
+        for f in range(n):
+            t = f / n
+            emit(caption(im * (1 - t) + nxt * t, lab))
+    for _ in range(int(FPS * 1.5)):
+        emit(caption(stills[-1][1], stills[-1][0]))
+
+
+if PLAIN:
+    plain()
+for i, (lab, im) in enumerate([] if PLAIN else stills):
     hold, fade = timing(lab)
     last = i == len(stills) - 1
     for _ in range(int(round((3.0 if last else hold) * FPS))):
