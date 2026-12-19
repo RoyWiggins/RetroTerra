@@ -17,11 +17,10 @@ into Blender 5.3 and rendered with Cycles.*
 Four scenes made with the add-on's landscapes, each with a few objects of Blender's own added. The
 scripts that build and render them are in [`examples/`](examples/).
 
-![A spacecraft over a Martian plain](examples/renders/spacecraft.jpg)
+![Sky lanterns over a lake at sunset](examples/renders/lanterns.jpg)
 
-**Spacecraft** (`scene_spacecraft.py`): a craft hovering over a Martian plain at dawn (the
-MartianPlain2 surface and Mars6dawn air), its lights on the dust below and a landing beam
-through a thin dust cloud.
+**Lanterns** (`scene_lanterns.py`): paper sky lanterns rising over a lake at sunset (the Sunset
+atmosphere), lighting one another and shining back from the water, a few afloat.
 
 ![A lighthouse in a misty lake](examples/renders/lighthouse.jpg)
 
@@ -33,10 +32,11 @@ LowMist atmosphere), its lamp sweeping two beams through a layer of volume mist.
 **Shapes** (`scene_shapes.py`): mirrored spheres, tori and a torus knot floating over a mountain
 lake under a clear sky (GrassAndSnow2 and Clear), reflecting the snowy hills and each other.
 
-![Sky lanterns over a lake at sunset](examples/renders/lanterns.jpg)
+![A spacecraft over a Martian plain](examples/renders/spacecraft.jpg)
 
-**Lanterns** (`scene_lanterns.py`): paper sky lanterns rising over a lake at sunset (the Sunset
-atmosphere), lighting one another and shining back from the water, a few afloat.
+**Spacecraft** (`scene_spacecraft.py`): a craft hovering over a Martian plain at dawn (the
+MartianPlain2 surface and Mars6dawn air), its lights on the dust below and a landing beam
+through a thin dust cloud.
 
 To render them (1920 × 1080) with Blender's Python module (`pip install bpy`):
 
