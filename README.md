@@ -152,7 +152,7 @@ imports a scene, prints what it made and renders it with Cycles.
 scores (`views.txt`: islands, cliffs, sand, desert, steep slopes, skies, clouds, a sunset, water and
 every surface map and atmosphere preset), 8 close-ups of grass and snow (`closeups.txt`) and Mount
 Rainier (`rainier`: the middle 26.8 km of the example's heights, 513 points 52 m apart, the most
-Terragen 0.9 renders, with its own `Rainier.srf`; FLIP 0.252). Each
+Terragen 0.9 renders, with its own `Rainier.srf`; FLIP 0.104). Each
 has its terrain (`.ter`), world file (`.tgw`), surface map and atmosphere, and `engine.png`, the
 Terragen engine's own 640 × 480 render of it. `tests/compare.py` renders them in Blender and scores
 each against the engine's render with NVIDIA's [FLIP](https://github.com/NVlabs/flip) (lower is

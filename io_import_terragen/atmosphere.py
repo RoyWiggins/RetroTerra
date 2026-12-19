@@ -15,7 +15,10 @@ DIFC + UPSC + SDSC), and phase the glow round the sun (0x1001b450).  Heights are
 planet's curve.  sun_colour_at (0x1001a100) reads a table (0x10019b50) built by sending sunlight down
 through the reddening and haze layers, and dims the light below the cloud layer by 1 - CLDS.
 
-Everything here is in grid units and the engine's own light units.  The terrain's shadows on the
+Everything here is in grid units and the engine's own light units.  The atmosphere's own sizes
+(its half heights, and the lengths L its densities give) are set for Terragen's usual 30 m grid:
+the engine keeps them in metres, so on a terrain with another grid spacing they are 30 / scale of
+these values in grid units (a terrain 52 m to a point has its air half as high, in points).  The terrain's shadows on the
 air (ATSH) are left out here: the sky is taken as lit throughout.  The haze in front of the land
 takes them into account in build.py (shadow_heights, _air_lit).
 """
@@ -27,6 +30,7 @@ except ImportError:        # Blender always has numpy; the tests may not
     np = None
 
 EARTH_RADIUS = 6370000.0   # metres (0x1003c6c8 / scale)
+AIR_UNIT = 30.0            # metres: the grid spacing the atmosphere's sizes are given for
 STEP = 64.0                # the march's step, grid units
 GREY = 0.5                 # the haze's grey (0x1008b578)
 
@@ -39,8 +43,9 @@ class Atmosphere:
         self.R = EARTH_RADIUS / scale
         dens = (s['haze_density'], s['sky_density'], s['red_density'])
         self.on = [v > 0 for v in dens]
-        self.H = [max(s['haze_half_height'], 1e-3), max(s['sky_half_height'], 1e-3), max(s['red_half_height'], 1e-3)]
-        self.L = [256.0 * (1.0 / v - 1.0) if v > 0 else 1e30 for v in dens]
+        k = AIR_UNIT / scale if scale > 0 else 1.0       # the air's sizes, in grid units
+        self.H = [max(s['haze_half_height'] * k, 1e-3), max(s['sky_half_height'] * k, 1e-3), max(s['red_half_height'] * k, 1e-3)]
+        self.L = [256.0 * (1.0 / v - 1.0) * k if v > 0 else 1e30 for v in dens]
         self.L = [max(v, 1e-6) for v in self.L]
         self.top = 6.0 * max(self.H)
         self.red = tuple(max(c, 1e-6) for c in s['red_colour'])
