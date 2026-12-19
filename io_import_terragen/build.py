@@ -1518,7 +1518,7 @@ def build_water(name, terrain, s, collection, haze=None, pixel_angle=None):
         g = T.math('MULTIPLY', T.math('EXPONENT', T.math('SUBTRACT', 1.0, T.math('POWER', T.math('DIVIDE', a, w), 2.0))),
                    WATER_GLINT_K / (w * w))
         gv = T.node('ShaderNodeVectorMath', operation='SCALE')
-        gv.inputs[0].default_value = tuple(sun_radiance(s, terrain))
+        gv.inputs[0].default_value = tuple(sun_radiance(s, terrain, s['water_level'] / terrain.scale))
         T.link(T.math('MULTIPLY', g, refl), _sock(gv.inputs, 'Scale'))
         em = T.node('ShaderNodeEmission')
         T.link(tint(T, gv.outputs[0], HZ) if HZ else gv.outputs[0], em.inputs['Color'])
@@ -1863,7 +1863,7 @@ def build_clouds(name, terrain, s, collection, haze=None, pixel_angle=None):
     phase = T.math('MULTIPLY', T.math('SUBTRACT', 1.0, T.math('EXPONENT', T.math('DIVIDE', glow, -256.0))), 256.0)
     # light, in this importer's units: the engine's 1.5 * sun is the Blender sun's E / pi, and
     # the engine's other light terms (toward, up, away) are in its units, SUN_K / 1.2 of ours
-    u0 = SUN_K / 1.2 * FIT_LIGHT
+    u0 = 1.0 / LIGHT_K if LIGHT_ENGINE else SUN_K / 1.2 * FIT_LIGHT   # the engine's light units in ours
     sl = s['sky_light_scale']
     if CLOUD_ENGINE and ENGINE_ATMOSPHERE:
         # CloudShade: (strength * sun colour at the layer * glow * sun_t + toward * sun_t + rest)
@@ -1894,14 +1894,49 @@ def build_clouds(name, terrain, s, collection, haze=None, pixel_angle=None):
         sock.node.name = sock.node.label = lab
     comb.name = comb.label = 'Cloud colour'
     em = T.node('ShaderNodeEmission')
-    HZ = _haze_nodes(T, haze) if haze and haze.get('engine') else None
-    T.link(tint(T, comb.outputs[0], HZ), em.inputs['Color'])
     see = T.node('ShaderNodeBsdfTransparent')
     mix = T.node('ShaderNodeMixShader')
     T.link(T.math('SUBTRACT', 1.0, trans), mix.inputs[0])
     T.link(see.outputs[0], mix.inputs[1])
-    # haze on the cloud's own light only: what shows through it is the sky, hazed already
-    T.link(_hazed(T, em.outputs[0], haze, HZ), mix.inputs[2])
+    if CLOUD_ENGINE and haze and haze.get('engine') and s['camera'][2] / scale < alt - 0.5:
+        # the air in front of the cloud as the sky's own march has it (the part of it below the
+        # sheet, atmosphere.lower_haze): T * cloud + what that air adds, looked up by direction.
+        # The analytic haze takes the sun's colour at one height, which under Sunset (no sun
+        # below the cloud layer) left out the sunlit air just under the clouds
+        import numpy as np
+        A = haze['atmosphere']
+        add, thr = A.lower_haze_images([v / scale for v in s['camera']])
+        add[:, :, :3] /= LIGHT_K
+
+        def env_image(nm, px):
+            im = bpy.data.images.new(name + ' ' + nm, px.shape[1], px.shape[0], alpha=False, float_buffer=True)
+            try:
+                im.colorspace_settings.name = 'Non-Color'
+            except TypeError:
+                pass
+            im.pixels.foreach_set(np.ascontiguousarray(px, np.float32).ravel())
+            im.pack()
+            env = T.node('ShaderNodeTexEnvironment')
+            env.image = im
+            env.interpolation = 'Linear'
+            T.link(vdir.outputs[0], env.inputs['Vector'])
+            return env.outputs['Color']
+        vdir = T.node('ShaderNodeVectorMath', operation='SCALE')
+        T.link(geo.outputs['Incoming'], vdir.inputs[0])
+        _sock(vdir.inputs, 'Scale').default_value = -1.0
+        mul = T.node('ShaderNodeVectorMath', operation='MULTIPLY')
+        T.link(comb.outputs[0], mul.inputs[0])
+        T.link(env_image('air through', thr), mul.inputs[1])
+        addn = T.node('ShaderNodeVectorMath', operation='ADD')
+        T.link(mul.outputs[0], addn.inputs[0])
+        T.link(env_image('air added', add), addn.inputs[1])
+        T.link(addn.outputs[0], em.inputs['Color'])
+        T.link(em.outputs[0], mix.inputs[2])
+    else:
+        HZ = _haze_nodes(T, haze) if haze and haze.get('engine') else None
+        T.link(tint(T, comb.outputs[0], HZ), em.inputs['Color'])
+        # haze on the cloud's own light only: what shows through it is the sky, hazed already
+        T.link(_hazed(T, em.outputs[0], haze, HZ), mix.inputs[2])
     T.link(mix.outputs[0], out.inputs['Surface'])
     me.materials.append(m)
     return ob
@@ -1941,20 +1976,72 @@ def sun_transmittance(alt):
     return tuple(math.exp(-tau * (m - 1.0)) for tau in SUN_TAU)
 
 
-def sun_radiance(s, terrain=None):
+def _ground_height(terrain):
+    hs = sorted(float(v) for v in terrain.heights)
+    return hs[len(hs) // 2] / terrain.scale
+
+
+def engine_sun(s, terrain, hgt=None):
+    """The engine's sun on a face turned to it at height hgt (grid units; the terrain's middle
+    height if None), STRE * sun_colour_at (atmosphere.sun_colour), in this importer's units."""
+    from . import atmosphere
+    hgt = _ground_height(terrain) if hgt is None else hgt
+    sc = atmosphere.Atmosphere(s, terrain.w, terrain.h, terrain.scale).sun_colour(hgt)
+    return [s['sun_strength'] * c / LIGHT_K for c in sc]
+
+
+def _sun_table_image(s, terrain, n=256):
+    """engine_sun by height as a row of n texels from below the terrain's lowest point to above
+    its highest: (image, lowest, highest), in grid units."""
+    import numpy as np
+    from . import atmosphere
+    lo = min(float(v) for v in terrain.heights) / terrain.scale - 1.0
+    hi = max(float(v) for v in terrain.heights) / terrain.scale + 1.0
+    A = atmosphere.Atmosphere(s, terrain.w, terrain.h, terrain.scale)
+    img = bpy.data.images.new('Terragen sun by height', n, 1, alpha=False, float_buffer=True)
+    try:
+        img.colorspace_settings.name = 'Non-Color'
+    except TypeError:
+        pass
+    if hasattr(img, 'use_half_precision'):
+        img.use_half_precision = False
+    px = np.zeros((1, n, 4), np.float32)
+    for i in range(n):
+        sc = A.sun_colour(lo + (hi - lo) * i / (n - 1))
+        px[0, i, :3] = [s['sun_strength'] * c / LIGHT_K for c in sc]
+        px[0, i, 3] = 1.0
+    img.pixels.foreach_set(px.ravel())
+    img.file_format = 'OPEN_EXR'
+    try:
+        img.pack()
+    except RuntimeError:
+        pass
+    return img, lo, hi
+
+
+def sun_radiance(s, terrain=None, hgt=None):
     """The sun's light on flat white ground facing it (the sun lamp's strength / pi), per channel."""
+    if LIGHT_ENGINE and ENGINE_ATMOSPHERE and terrain is not None:
+        return engine_sun(s, terrain, hgt)
     col = [c * k for c, k in zip(s['sun_colour'], sun_dimming(s, terrain))]
     return [SUN_K * s['sun_strength'] / 1.5 * c * FIT_LIGHT for c in col]
 
 
 def build_sun(name, s, collection, terrain=None):
     light = bpy.data.lights.new(name, 'SUN')
-    col = [c * k for c, k in zip(s['sun_colour'], sun_dimming(s, terrain))]
-    top = max(max(col), 1e-6)
-    light.color = tuple(c / top for c in col)
-    # measured: the engine's standard sun (strength 1.5) lights flat white ground to
-    # SUN_K * LIGC * sin(altitude) in its light units; a Blender sun of strength E gives E/pi
-    light.energy = math.pi * SUN_K * s['sun_strength'] / 1.5 * top * FIT_LIGHT
+    if LIGHT_ENGINE and ENGINE_ATMOSPHERE and terrain is not None:
+        # the engine's sun at the terrain's middle height; a Blender sun of strength E gives E/pi
+        col = engine_sun(s, terrain)
+        top = max(max(col), 1e-6)
+        light.color = tuple(c / top for c in col)
+        light.energy = math.pi * top
+    else:
+        col = [c * k for c, k in zip(s['sun_colour'], sun_dimming(s, terrain))]
+        top = max(max(col), 1e-6)
+        light.color = tuple(c / top for c in col)
+        # measured: the engine's standard sun (strength 1.5) lights flat white ground to
+        # SUN_K * LIGC * sin(altitude) in its light units; a Blender sun of strength E gives E/pi
+        light.energy = math.pi * SUN_K * s['sun_strength'] / 1.5 * top * FIT_LIGHT
     light.angle = math.radians(max(s['sun_diameter'], 0.01))
     ob = bpy.data.objects.new(name, light)
     collection.objects.link(ob)
@@ -2128,6 +2215,12 @@ def ambient(T, s, colour, normal):
     from the sky of sky_light_terms() gives it: colour (a + 2/3 (b n.sun + c n.z)).  Worked out
     here rather than sampled by Cycles, as the engine works it out, so shade has no speckle."""
     terms, _ = sky_light_terms(s)
+    if LIGHT_ENGINE and ENGINE_ATMOSPHERE:
+        # the engine's own (light_setup, apply_light_terms): BRSC (DIFC (1 + d) / 2 + UPSC (1 + n.z) / 2
+        # + SDSC (1 - d) / 2), d = n . sun, in its units: a + b d + c n.z
+        k = s['sky_light_scale'] / LIGHT_K
+        to, upc, aw = s['sky_light_toward'], s['sky_light_up'], s['sky_light_away']
+        terms = [(k * (to[i] + upc[i] + aw[i]) / 2, k * (to[i] - aw[i]) / 2 * 1.5, k * upc[i] / 2 * 1.5) for i in range(3)]
     sd = formats.sun_direction(s['sun_heading'], s['sun_alt'])
     dot = T.node('ShaderNodeVectorMath', operation='DOT_PRODUCT')
     T.link(normal, dot.inputs[0])
@@ -2135,8 +2228,9 @@ def ambient(T, s, colour, normal):
     sep = T.node('ShaderNodeSeparateXYZ')
     T.link(normal, sep.inputs[0])
     comb = T.node('ShaderNodeCombineXYZ')
+    ga = 1.0 if LIGHT_ENGINE and ENGINE_ATMOSPHERE else GROUND_AMBIENT
     for i, axis in enumerate('XYZ'):
-        a, b, c = [GROUND_AMBIENT * t for t in terms[i]]
+        a, b, c = [ga * t for t in terms[i]]
         v = T.math('ADD', T.math('ADD', T.math('MULTIPLY', _sock(dot.outputs, 'Value'), 2.0 / 3.0 * b),
                                   T.math('MULTIPLY', sep.outputs[2], 2.0 / 3.0 * c)), a)
         T.link(T.math('MAXIMUM', v, 0.0), comb.inputs[axis])
@@ -2191,7 +2285,22 @@ def sun_light(T, s, terrain, colour, normal):
         mul.inputs[0].default_value = tuple(colour[:3])
     else:
         T.link(colour, mul.inputs[0])
-    mul.inputs[1].default_value = tuple(k * c for c in col)
+    if LIGHT_ENGINE and ENGINE_ATMOSPHERE:
+        # the engine's sun at the point's height (sun_light_at: sun_colour_at, from its table)
+        img_s, lo, hi = _sun_table_image(s, terrain)
+        g2 = T.node('ShaderNodeNewGeometry')
+        ps = T.node('ShaderNodeSeparateXYZ')
+        T.link(g2.outputs['Position'], ps.inputs[0])
+        n_ = img_s.size[0]
+        tv = T.node('ShaderNodeCombineXYZ')
+        fr = T.math('DIVIDE', T.math('SUBTRACT', T.math('DIVIDE', ps.outputs[2], terrain.scale), lo), hi - lo)
+        T.link(T.math('DIVIDE', T.math('ADD', T.math('MULTIPLY', fr, n_ - 1.0), 0.5), float(n_)), tv.inputs[0])
+        tv.inputs[1].default_value = 0.5
+        tt = T.node('ShaderNodeTexImage', image=img_s, interpolation='Linear', extension='EXTEND')
+        T.link(tv.outputs[0], tt.inputs['Vector'])
+        T.link(tt.outputs['Color'], mul.inputs[1])
+    else:
+        mul.inputs[1].default_value = tuple(k * c for c in col)
     scl = T.node('ShaderNodeVectorMath', operation='SCALE')
     T.link(mul.outputs[0], scl.inputs[0])
     T.link(lam, _sock(scl.inputs, 'Scale'))
@@ -2260,7 +2369,11 @@ TONE_POWER = 0.25      # x = Exposure * light; fitted to its skies to half a lev
 LIGHT_K = 1.54         # the engine's light over this importer's (its fitted lights are in Blender units)
 ENGINE_ATMOSPHERE = True   # the engine's own sky and haze (atmosphere.py); False: the fitted ones
 FIT_LIGHT = 0.85       # the fitted lights (sun, sky light, clouds) over what they were fitted as (FLIP, with the engine's tone curve)
-AMB_TINT = 0.5         # the sky light's colour: 1 as fitted under Standard_average.atm, 0 grey (FLIP)
+AMB_TINT = 0.5         # (LIGHT_ENGINE off) the sky light's colour: 1 as fitted under Standard_average.atm, 0 grey (FLIP)
+LIGHT_ENGINE = True    # light the land, water and clouds with the engine's own terms (light_setup 0x1001b550,
+                       # apply_light_terms 0x1001b710): the sky light BRSC (DIFC (1 + d) / 2 + UPSC (1 + n.z) / 2
+                       # + SDSC (1 - d) / 2) and the sun STRE * sun_colour_at(height) * lambert, in the engine's
+                       # units over LIGHT_K, in place of the lights fitted under Standard_average.atm
 ANALYTIC_AMBIENT = True   # surfaces add the sky light themselves (no sampling noise in shade)
 TONE = True            # False: Blender's Standard view on 1.4 times the light, as before
 

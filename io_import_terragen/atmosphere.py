@@ -222,6 +222,61 @@ class Atmosphere:
             A, B = self._segments(P0, far, A, B, r0)
         return A, B, hit
 
+    def lower_haze(self, cam, elev):
+        """The air between cam and the cloud layer's sheet at elevations elev, as the sky's march
+        has it (its lower segment): what it adds (A, B, as sky_profile) and the share of the light
+        from beyond that gets through (per channel), so that seen through it, light L from the
+        sheet becomes T L + A + phase B."""
+        elev = np.asarray(elev, float)
+        n = len(elev)
+        cx, cy = self.w * 0.5, self.h * 0.5
+        ax, ay = cam[0] - cx, cam[1] - cy
+        rl = math.hypot(ax, ay)
+        ux, uy = (ax / rl, ay / rl) if rl > 1e-6 else (1.0, 0.0)
+        d = np.stack([np.cos(elev) * ux, np.cos(elev) * uy, np.sin(elev)], axis=1)
+        P0 = np.tile(np.asarray(cam, float), (n, 1))
+        r0 = (cx, cy)
+        alt, Rc = self.cloud_alt, self.cloud_radius
+        z = np.zeros((n, 3))
+        if cam[2] >= alt:
+            return z, z, np.ones((n, 3))
+
+        def above(t):
+            p = P0 + t[:, None] * d
+            rho2 = (p[:, 0] - cx) ** 2 + (p[:, 1] - cy) ** 2
+            zs = np.where(rho2 < Rc * Rc, alt - (Rc - np.sqrt(np.maximum(Rc * Rc - rho2, 0.0))), -1e9)
+            return p[:, 2] >= zs
+        lo, hi = np.zeros(n), np.full(n, 2.0 * Rc)
+        for _ in range(60):
+            m = 0.5 * (lo + hi)
+            a = above(m)
+            hi, lo = np.where(a, m, hi), np.where(a, lo, m)
+        E1 = P0 + hi[:, None] * d
+        A, B = self._segments(P0, E1, z.copy(), z.copy(), r0)
+        A1, _ = self._segments(P0, E1, np.ones((n, 3)), z.copy(), r0)
+        return A, B, A1 - A
+
+    def lower_haze_images(self, cam, width=512, height=256):
+        """lower_haze as two equirectangular images (rows bottom to top, RGBA float): the light
+        added (engine units) and the share let through."""
+        rows = (np.arange(height) + 0.5) / height * math.pi - math.pi / 2
+        A, B, T = self.lower_haze(cam, np.maximum(rows, 0.002))
+        cols = (np.arange(width) + 0.5) / width
+        az = (cols - 0.5) * 2 * math.pi
+        el = rows[:, None]
+        dx = np.cos(el) * np.cos(az)[None, :]
+        dy = -np.cos(el) * np.sin(az)[None, :]
+        dz = np.sin(el) * np.ones_like(az)[None, :]
+        cosang = dx * self.sun[0] + dy * self.sun[1] + dz * self.sun[2]
+        a = np.maximum(np.arccos(np.clip(cosang, -1, 1)), self.sunrad)
+        M = 256.0 * self.glow
+        ph = M * (1.0 - np.exp(-(self.glow / a) ** self.glow_power / M))
+        add = np.ones((height, width, 4), np.float32)
+        add[:, :, :3] = A[:, None, :] + ph[:, :, None] * B[:, None, :]
+        thr = np.ones((height, width, 4), np.float32)
+        thr[:, :, :3] = T[:, None, :]
+        return add, thr
+
     def sky_image(self, cam, width=1024, height=512, lower=True):
         """The sky as an equirectangular image for Blender's Environment Texture (rows bottom to
         top, RGBA float), in the engine's light units."""

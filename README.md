@@ -66,19 +66,22 @@ The light was fitted to the engine's own renders (run headless through the WebAs
 - **Sun:** the engine's sun at each height comes from a table it builds by sending sunlight down
   through the reddening and haze, and below the cloud layer it is dimmed by the atmosphere's
   cloud shadow setting: `Overcast` and `Sunset` let none through, so their ground is lit by the
-  sky alone. The importer takes that table's colour at the terrain's middle height, relative to
-  `Standard_average`'s, on top of the sun fitted there (about 0.97 × the sun colour × sin(altitude)
-  on flat white ground, dimming and yellowing near the horizon).
+  sky alone. The land takes the sun as the engine does (light_setup 0x1001b550 and
+  apply_light_terms 0x1001b710, logged in the engine): the sun's strength times that table's
+  colour at the point's own height, times the lambert term and the land's shadow, in the
+  engine's light units (`LIGHT_ENGINE`; before, a sun fitted under `Standard_average`).
 - **Brightness:** the engine's tone curve (0x10028aa0) is not sRGB but a soft roll-off,
   255 × (1 − exp(−1.38 x²))^¼ with x the exposure times the light. The importer builds it as a
   compositor node group, so the Standard view shows the engine's curve; bright skies and snow
   no longer go white. (Before Blender 5, with no compositor groups, it falls back to sRGB on
   1.4 × the light.)
 - **Sky light on surfaces:** the engine lights a face with the atmosphere's three sky colours:
-  one toward the sun, one from straight up and one away from it. Most of the blue comes from
-  above, so a cliff's shade is darker and greyer than flat ground's. Surfaces here see a sky built
-  to give each face that mix, scaled as fitted under `Standard_average`, times the atmosphere's
-  sky light strength (the engine's sky light does not depend on the air).
+  one toward the sun, one from straight up and one away from it, BRSC × (DIFC (1 + d) / 2 +
+  UPSC (1 + n.z) / 2 + SDSC (1 − d) / 2), d the face's normal dotted with the sun. Most of the
+  blue comes from above, so a cliff's shade is darker and greyer than flat ground's. The
+  importer works that out in the shader, in the engine's units, as logged from the engine
+  (before, a bluer and brighter sky fitted under `Standard_average`, which left the near snow at
+  sunset darker and greyer than the engine's).
 - **Surfaces:** layer coverage follows the engine's rule (a soft step of the layer's noise against
   coverage less its altitude and slope terms, with the layer's variation setting both), and the
   noise is the engine's own: a 128 × 128 table of its C library's random numbers after `srand(1)`,
@@ -150,7 +153,10 @@ The light was fitted to the engine's own renders (run headless through the WebAs
   turbulence's mean in place of its own along the way, within a percent of the engine's); lit by
   the sun, in the atmosphere's own sun colour at the layer's height (so reddened at sunset),
   brightest looking towards it, and by the sky, all times the haze colour, as the engine does.
-  Like the engine's it casts no shadows. *Clouds* in the import options turns it on or off.
+  The air in front of a cloud is the sky's own march up to the layer, looked up by direction
+  (the shader's haze takes the sun at one height, and under `Sunset` that left out the sunlit
+  air just under the clouds, so their shaded parts came out too dark). Like the engine's it
+  casts no shadows. *Clouds* in the import options turns it on or off.
 
 Scored with NVIDIA's FLIP (0 is identical) at 320 × 240 against the engine:
 
