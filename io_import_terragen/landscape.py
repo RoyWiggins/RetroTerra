@@ -7,7 +7,7 @@ import os
 import bpy
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty
 
-from . import build, formats, generate
+from . import build, cover, formats, generate
 
 PRESETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'presets')
 
@@ -21,7 +21,8 @@ def _presets(ext):
 
 
 # made once: Blender needs a dynamic enum's items kept alive while it shows them
-SURFACES = [('DEFAULT', 'Importer default', 'Grass, rock and snow, as for a terrain with no surface map')] + _presets('.srf')
+SURFACES = [('DEFAULT', 'Importer default', 'Grass, rock and snow, as for a terrain with no surface map'),
+            ('CUSTOM', 'Your own', "The ground cover in the 3D view's sidebar (Terragen tab), with the presets' settings")] + _presets('.srf')
 ATMOSPHERES = [('DEFAULT', 'Terragen default', "Terragen's new-world atmosphere")] + _presets('.atm')
 
 
@@ -125,7 +126,10 @@ class ADD_OT_terragen_landscape(bpy.types.Operator):
                                      method=int(self.method), post=self.post)
         try:
             terrain = landscape_terrain(int(self.size), self.seed, settings, self.scale)
-            layers = None if self.surface == 'DEFAULT' else formats.read_srf(os.path.join(PRESETS, self.surface))
+            if self.surface == 'CUSTOM':
+                layers = cover.layers_from_scene(context.scene) or None
+            else:
+                layers = None if self.surface == 'DEFAULT' else formats.read_srf(os.path.join(PRESETS, self.surface))
             atmos = None if self.atmosphere == 'DEFAULT' else formats.read_chunks(os.path.join(PRESETS, self.atmosphere))
         except (OSError, formats.TerragenFormatError) as e:
             self.report({'ERROR'}, str(e))
@@ -133,8 +137,11 @@ class ADD_OT_terragen_landscape(bpy.types.Operator):
         world = landscape_world(None if self.atmosphere_sun else (self.sun_heading, self.sun_alt),
                                 self.water_level if self.water else None, self.scale)
         name = 'Terragen %d' % self.seed
-        build.import_scene(context, terrain, layers, world, atmos, name=name, step=self.step,
-                           water='ON' if self.water else 'OFF', clouds='AUTO' if self.clouds else 'OFF')
+        made = build.import_scene(context, terrain, layers, world, atmos, name=name, step=self.step,
+                                  water='ON' if self.water else 'OFF', clouds='AUTO' if self.clouds else 'OFF')
+        cover.remember(made, 'landscape', self)
+        if self.surface == 'CUSTOM' and layers:
+            cover.mark_custom(made)
         return {'FINISHED'}
 
 

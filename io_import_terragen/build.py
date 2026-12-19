@@ -686,17 +686,26 @@ def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, h
         ay = T.math('ADD', cgy, T.math('MULTIPLY', by, k))
         return T.math('SQRT', T.math('ADD', T.math('MULTIPLY', ax, ax), T.math('MULTIPLY', ay, ay)))
 
-    def limits(lim, h):
-        """sum of exp(-t) over a layer's enabled limits, or None when it has none."""
+    def knob(i, key, v):
+        """a Value node holding one of layer i's settings, labelled so that the ground cover
+        panel (cover.py) can change it in place: 'tg L<i> <key>'"""
+        sock = T.val(float(v))
+        sock.node.label = 'tg L%d %s' % (i, key)
+        return sock
+
+    def limits(lim, h, kn):
+        """sum of exp(-t) over a layer's enabled limits, or None when it has none; kn: the
+        limit's knobs (lo, hi, fuzz below, fuzz above), sockets."""
         if not lim:
             return None
-        min_on, max_on, lo, hi, flo, fhi = lim
+        min_on, max_on = lim[0], lim[1]
+        lo, hi, flo, fhi = kn
         terms = []
         if min_on:
-            t = T.math('DIVIDE', T.math('SUBTRACT', h, lo), max(flo, 1e-4))
+            t = T.math('DIVIDE', T.math('SUBTRACT', h, lo), T.math('MAXIMUM', flo, 1e-4))
             terms.append(T.math('EXPONENT', T.math('MULTIPLY', T.math('MINIMUM', T.math('MAXIMUM', t, -5.0), 60.0), -1.0)))
         if max_on:
-            t = T.math('DIVIDE', T.math('SUBTRACT', hi, h), max(fhi, 1e-4))
+            t = T.math('DIVIDE', T.math('SUBTRACT', hi, h), T.math('MAXIMUM', fhi, 1e-4))
             terms.append(T.math('EXPONENT', T.math('MULTIPLY', T.math('MINIMUM', T.math('MAXIMUM', t, -5.0), 60.0), -1.0)))
         if not terms:
             return None
@@ -724,7 +733,10 @@ def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, h
         return a
 
     base = layers[0]
-    colour = base.colour
+    rgb0 = T.node('ShaderNodeRGB')
+    rgb0.label = 'tg L0 colour'
+    rgb0.outputs[0].default_value = (*base.colour[:3], 1.0)
+    colour = rgb0.outputs[0]
     amp = amp_of(base)
     masks = [None] * len(layers)          # None = covers everywhere (the base)
     for i, L in enumerate(layers):
@@ -753,12 +765,20 @@ def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, h
         # layer's VARI, n its noise: a threshold 0.5 - k n / (2 (1 + k)) and an edge 1 / (8 (1 + k))
         # in th.  n is scaled so that at k = 1 the threshold is Normal(NOISE_MEAN, NOISE_SD).
         k = max(L.variation, 0.0) if L.variation else 1.0
-        kk = (k / (1.0 + k)) / 0.5
+        kv = knob(i, 'variation', k)
+        kk = T.math('MULTIPLY', T.math('DIVIDE', kv, T.math('ADD', kv, 1.0)), 2.0)
+        kkf = (k / (1.0 + k)) / 0.5        # the same, fixed (the older noise models below)
+        cov_k = knob(i, 'coverage', L.coverage)
+        kn = {}
+        for nm, lim in (('alt', L.alt), ('slope', L.slope)):
+            if lim:
+                kn[nm] = tuple(knob(i, '%s %s' % (nm, part), lim[j])
+                               for j, part in ((2, 'min'), (3, 'max'), (4, 'fuzz min'), (5, 'fuzz max')))
         if ENGINE_NOISE:
             N = T.math('ADD', engine_noise(L.origin, fp), ENG_BIAS)
             if not (ENG_OCTAVES and fp is not None):
                 N = T.math('ADD', N, T.math('MULTIPLY', fine_noise(i), ENG_WHITE))
-            n = T.math('SUBTRACT', 0.5, T.math('MULTIPLY', N, kk / 4.0))
+            n = T.math('SUBTRACT', 0.5, T.math('MULTIPLY', N, T.math('MULTIPLY', kk, 0.25)))
         elif COV_OCTAVES and fp is not None:
             # The engine's noise (value_fbm, 0x10020290) adds octaves of equal strength from
             # NOISE_SIZE down to a quarter of the footprint, so close to the camera it has more
@@ -781,25 +801,25 @@ def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, h
                 N = T.math('ADD', N, T.math('MULTIPLY', n_t, mu1))
             else:
                 N = T.math('ADD', N, mu1 * COV_REF_OCTAVES)
-            n = T.math('SUBTRACT', 0.5, T.math('MULTIPLY', N, kk / 4.0))
+            n = T.math('SUBTRACT', 0.5, T.math('MULTIPLY', N, kkf / 4.0))
         else:
             z = T.math('MULTIPLY', T.math('SUBTRACT', fac, 0.5), math.sqrt(1.0 - FINE_W) / FBM_SD)
             z = T.math('ADD', z, T.math('MULTIPLY', fine_noise(i), math.sqrt(FINE_W)))
-            n = T.math('ADD', T.math('MULTIPLY', z, NOISE_SD * kk), 0.5 - (0.5 - NOISE_MEAN) * kk)
-        layer_edge = edge / (8.0 * (1.0 + k))
+            n = T.math('ADD', T.math('MULTIPLY', z, NOISE_SD * kkf), 0.5 - (0.5 - NOISE_MEAN) * kkf)
+        layer_edge = T.math('DIVIDE', edge / 8.0, T.math('ADD', kv, 1.0))
         sloped = L.slope and (L.slope[0] or L.slope[1]) and 0 <= L.parent < len(layers)
 
         def coverage_at(level):
-            th = T.val(L.coverage)
+            th = cov_k
             sl = slope
             if sloped:
                 # tested with the parent's bumps in, down to the given octave
                 sl = bumped_slope(level, amp_of(layers[L.parent]))
-            for lim, h in ((L.alt, alt), (L.slope, sl)):
-                d = limits(lim, h)
+            for nm, lim, h in (('alt', L.alt, alt), ('slope', L.slope, sl)):
+                d = limits(lim, h, kn.get(nm))
                 if d is not None:
                     th = T.math('SUBTRACT', th, d)
-            x = T.math('DIVIDE', T.math('SUBTRACT', th, n), max(layer_edge, 1e-4))
+            x = T.math('DIVIDE', T.math('SUBTRACT', th, n), T.math('MAXIMUM', layer_edge, 1e-4))
             return T.math('DIVIDE', 1.0, T.math('ADD', 1.0, T.math('EXPONENT', T.math('MULTIPLY', T.math('MINIMUM', T.math('MAXIMUM', x, -60.0), 60.0), -1.0))))
 
         if sloped and fp is not None and TWO_PASS:
@@ -823,6 +843,7 @@ def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, h
             cov = T.math('MULTIPLY', cov, pm)
         masks[i] = cov
         colour = T.mix_rgb(cov, colour, tuple(L.colour))
+        colour.node.label = 'tg L%d colour' % i
         amp = T.mix_f(cov, amp, amp_of(L))
     if HZ:
         colour = tint(T, colour, HZ)

@@ -118,6 +118,31 @@ from 129 to 513 points and changed settings; `tests/test_generate.py` keeps six 
 sun can come from the atmosphere preset (the sunsets have a low sun) or be set by heading and
 altitude. The presets ship with the add-on in `presets/`.
 
+### Your own ground cover
+
+The 3D view's sidebar (N, Terragen tab) has a **Ground Cover** panel: a list of surface layers
+with the same settings Terragen's surface maps have. Start from a preset (Load Preset, or the
+folder button for any `.srf`), or from nothing with +, then pick **Your own** as the Ground cover
+in Add > Terragen Landscape, or tick **Your own ground cover** in File > Import > Terragen.
+
+Each layer has:
+
+- **Inside layer:** the layer it sits inside (its number in the list). The first layer covers
+  everywhere; each later one paints over the layers before it, only where its parent is.
+- **Colour, coverage** (how much of its parent it covers), **variation** (how sharp-edged its
+  patches are) and **smallest features** (the size of its smallest patches, in grid points).
+- **Height limits:** a minimum and a maximum, each with its fuzz (how far past it the layer fades
+  out), in grid points (metres over the grid spacing).
+- **Slope limits:** the same, as rise over run (1 is 45 degrees).
+- **Noise origin**, which moves the layer's patches, and its **bumps**: amount, how much they follow
+  the terrain's roughness, variation, isolation, inverted, and their origin.
+
+Colours, coverage, variation and the height and slope limits change the landscape's material at
+once, in the viewport and in renders. The rest (adding, removing or moving a layer, turning a limit
+on or off, its parent, sizes, bumps and origins) takes effect with **Rebuild Landscape**, which
+makes the selected landscape again with the same settings and the list's ground cover. A copy of
+a preset in the list renders exactly as the preset does.
+
 ## How close it is
 
 Most of the importer is ported from Terragen's own code and checked against the engine's renders

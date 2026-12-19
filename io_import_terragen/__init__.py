@@ -1,5 +1,6 @@
 """Import Terragen Classic (0.9.x) scenes into Blender: File > Import > Terragen (.ter, .tgw);
-or make a new one with Terragen's own terrain generator: Add > Terragen Landscape.
+or make a new one with Terragen's own terrain generator: Add > Terragen Landscape.  The 3D view's
+sidebar (Terragen tab) holds your own ground cover, with the settings Terragen's surface maps have.
 
 A terrain (.ter) becomes a mesh in metres; a surface map (.srf) becomes its material; a world
 file (.tgw) and an atmosphere (.atm) set the sun, the sky, the water and the camera.  Files with
@@ -11,7 +12,7 @@ import bpy
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 from bpy_extras.io_utils import ImportHelper
 
-from . import build, formats, landscape
+from . import build, cover, formats, landscape
 
 bl_info = {
     'name': 'Terragen Classic importer',
@@ -59,6 +60,8 @@ class IMPORT_SCENE_OT_terragen(bpy.types.Operator, ImportHelper):
                                description='World file (.tgw): camera, sun, water, render size')
     atmosphere_path: StringProperty(name='Atmosphere', subtype='FILE_PATH',
                                     description='Atmosphere (.atm): sun and sky; overrides the world file\'s')
+    custom_cover: BoolProperty(name='Your own ground cover', default=False,
+                               description="Use the ground cover in the 3D view's sidebar (Terragen tab) instead of a surface map")
     find_files: BoolProperty(name='Find matching files', default=True,
                              description='Look for a .srf, .tgw and .atm with the same name in the same folder')
     step: IntProperty(name='Mesh step', default=1, min=1, max=16,
@@ -93,7 +96,9 @@ class IMPORT_SCENE_OT_terragen(bpy.types.Operator, ImportHelper):
         col = lay.column(heading='Files')
         col.prop(self, 'find_files')
         col.prop(self, 'terrain_path')
-        col.prop(self, 'surface_path')
+        col.prop(self, 'custom_cover')
+        sub = col.column(); sub.active = not self.custom_cover
+        sub.prop(self, 'surface_path')
         col.prop(self, 'world_path')
         col.prop(self, 'atmosphere_path')
         col = lay.column(heading='Terrain')
@@ -129,17 +134,23 @@ class IMPORT_SCENE_OT_terragen(bpy.types.Operator, ImportHelper):
         try:
             terrain = formats.read_ter(ter)
             layers = formats.read_srf(srf) if srf else None
+            if self.custom_cover:
+                layers = cover.layers_from_scene(context.scene) or layers
             world = formats.read_chunks(tgw) if tgw else None
             atmos = formats.read_chunks(atm) if atm else None
         except (OSError, formats.TerragenFormatError) as e:
             self.report({'ERROR'}, str(e))
             return {'CANCELLED'}
         name = os.path.splitext(os.path.basename(ter))[0]
-        build.import_scene(context, terrain, layers, world, atmos, name=name, step=self.step,
+        made = build.import_scene(context, terrain, layers, world, atmos, name=name, step=self.step,
                            smooth=self.smooth, material=self.material, water=self.water, sun=self.sun,
                            sky=self.sky, camera=self.camera, settings=self.settings, edge=self.edge,
                            bump_strength=self.bump_strength, haze=self.haze,
                            clouds=self.clouds)
+        cover.remember(made, 'import', self)
+        if self.custom_cover and context.scene.terragen_cover:
+            cover.mark_custom(made)
+            srf = ''
         used = ', '.join(os.path.basename(p) for p in (ter, srf, tgw, atm) if p)
         self.report({'INFO'}, 'Imported ' + used)
         return {'FINISHED'}
@@ -152,10 +163,12 @@ def menu_func_import(self, context):
 def register():
     bpy.utils.register_class(IMPORT_SCENE_OT_terragen)
     bpy.types.TOPBAR_MT_file_import.append(menu_func_import)
+    cover.register()
     landscape.register()
 
 
 def unregister():
     landscape.unregister()
+    cover.unregister()
     bpy.types.TOPBAR_MT_file_import.remove(menu_func_import)
     bpy.utils.unregister_class(IMPORT_SCENE_OT_terragen)
