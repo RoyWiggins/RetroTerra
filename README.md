@@ -115,3 +115,25 @@ python tests/blender_smoke.py scene.tgw out.png 320 240 16
 ```
 
 imports a scene, prints what it made and renders it with Cycles.
+
+### The test scenes
+
+`tests/scenes/` holds the scenes the importer is checked against: the 29 views that NOTES.md
+scores (`views.txt`: islands, cliffs, sand, desert, steep slopes, skies, clouds, a sunset, water and
+every surface map and atmosphere preset) and 8 close-ups of grass and snow (`closeups.txt`). Each
+has its terrain (`.ter`), world file (`.tgw`), surface map and atmosphere, and `engine.png`, the
+Terragen engine's own 640 × 480 render of it. `tests/compare.py` renders them in Blender and scores
+each against the engine's render with NVIDIA's [FLIP](https://github.com/NVlabs/flip) (lower is
+closer; `pip install flip-evaluator`):
+
+```
+MASK=1 python tests/compare.py mytag              # the 29 views, 320 x 240 at 16 samples
+MASK=1 python tests/compare.py mytag --closeups   # the close-ups
+MASK=1 python tests/compare.py mytag t2a sunset1  # some of them
+```
+
+It prints each view's score and the mean, and writes side-by-side panels (engine, Blender, FLIP's
+error map) and `scores.json` to `tests/out/`. `MASK=1` leaves out the black the engine draws past
+the terrain's edge, as the scores in NOTES.md do; `W`, `H` and `SPP` change the size and samples.
+The engine renders came from the original engine, lifted from `Terragen.dll` and run as a
+WebAssembly port; that port and the scripts that made the views are not in this repository.

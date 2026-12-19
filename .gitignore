@@ -5,3 +5,4 @@ __pycache__/
 *.zip
 examples/*.png
 examples/*.log
+tests/out/
