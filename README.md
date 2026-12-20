@@ -54,6 +54,13 @@ python examples/rainier_heights.py
 python examples/scene_rainier.py rainier.png 1920 1080 64
 ```
 
+[![Three lights over Rainier at night](examples/renders/rainier_lights.jpg)](examples/renders/rainier_lights.mp4)
+
+[`rainier_lights.mp4`](examples/renders/rainier_lights.mp4): three bright lights in a level
+triangle, spinning as they orbit the summit 300 m up, 6 degrees after sunset under the Sunset
+atmosphere with its sky light turned down, lighting the snow and throwing the ridges' shadows
+round with them (`scene_rainier_lights.py`; 96 frames that loop, 854 x 480).
+
 ### A landscape built up layer by layer
 
 [![A frame of the animation: the ground cover coming in](examples/renders/layers.jpg)](examples/renders/layers.mp4)
