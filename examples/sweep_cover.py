@@ -32,14 +32,16 @@ CAM = (-3000.0, -2600.0, 6500.0)
 TAR = (2900.0, 2600.0, 0.0)
 ZOOM = 1.4
 
-# (layer, setting, caption, unit, start, middle): each sweep runs start -> middle -> start
+# (layer, setting, caption, unit, start, middle[, held]): each sweep runs start -> middle -> start,
+# with held's settings ({(layer, setting): value}) kept for its length
+LESS_SNOW = {(4, 'alt_min'): -6.0}       # the grass sweeps: snow on the high ground only, so the grass shows
 SWEEPS = [
     (4, 'alt_min', 'Snow: lowest height', 'grid points', -30.0, 20.0),
     (4, 'alt_fuzz_min', 'Snow: fuzz below its lowest height', 'grid points', 31.36, 0.5),
     (4, 'slope_max', 'Snow: steepest slope', 'rise over run', 1.327, 0.15),
-    (1, 'slope_max', 'Grass: steepest slope', 'rise over run', 1.963, 0.1),
-    (3, 'coverage', 'Dark grass: coverage', '', 0.4, 1.0),
-    (2, 'variation', 'Light grass: variation', '', 1.0, 6.0),
+    (1, 'slope_max', 'Grass: steepest slope', 'rise over run', 1.963, 0.1, LESS_SNOW),
+    (3, 'coverage', 'Dark grass: coverage', '', 0.4, 1.0, LESS_SNOW),
+    (2, 'variation', 'Light grass: variation', '', 1.0, 6.0, LESS_SNOW),
 ]
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -81,8 +83,13 @@ if hasattr(sc.render, 'compositor_device'):
 only = os.environ.get('SWEEPS')
 only = {int(v) for v in only.split(',')} if only else None
 k = 0
-for si, (layer, key, cap, unit, v0, v1) in enumerate(SWEEPS):
+for si, (layer, key, cap, unit, v0, v1, *rest) in enumerate(SWEEPS):
     c = sc.terragen_cover[layer]
+    held = rest[0] if rest else {}
+    before = {(li, kk): getattr(sc.terragen_cover[li], kk) for li, kk in held}
+    if only is None or si in only:
+        for (li, kk), v in held.items():
+            setattr(sc.terragen_cover[li], kk, v)
     for f in range(PER):
         t = f / PER
         e = 0.5 - 0.5 * math.cos(2.0 * math.pi * t)       # 0 -> 1 -> 0, eased
@@ -98,3 +105,5 @@ for si, (layer, key, cap, unit, v0, v1) in enumerate(SWEEPS):
             print('RENDERED', k, lab, flush=True)
         k += 1
     setattr(c, key, v0)
+    for (li, kk), v in before.items():
+        setattr(sc.terragen_cover[li], kk, v)

@@ -21,7 +21,8 @@ SRC, OUT = sys.argv[1], sys.argv[2]
 PLAIN = '--plain' in sys.argv
 RATE = float(sys.argv[sys.argv.index('--plain') + 1]) if PLAIN else None
 FPS = 30
-TMP = OUT + '.frames'
+import tempfile
+TMP = tempfile.mkdtemp(prefix='frames_')
 shutil.rmtree(TMP, ignore_errors=True)
 os.makedirs(TMP)
 
@@ -125,7 +126,7 @@ for i, (lab, im) in enumerate([] if PLAIN else stills):
         emit(caption(im * (1 - t) + nim * t, nlab))
 print(k, 'frames, %.1f s' % (k / FPS))
 subprocess.run(['ffmpeg', '-y', '-loglevel', 'error', '-framerate', str(FPS), '-i', os.path.join(TMP, '%05d.png'),
-                '-c:v', 'libx264', '-preset', 'slow', '-crf', '18', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', OUT],
+                '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2', '-c:v', 'libx264', '-preset', 'slow', '-crf', '18', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', OUT],
                check=True)
 shutil.rmtree(TMP)
 print('wrote', OUT)

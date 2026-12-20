@@ -143,6 +143,19 @@ on or off, its parent, sizes, bumps and origins) takes effect with **Rebuild Lan
 makes the selected landscape again with the same settings and the list's ground cover. A copy of
 a preset in the list renders exactly as the preset does.
 
+[![A frame of the ground cover sweep](examples/renders/cover_sweep.jpg)](examples/renders/cover_sweep.mp4)
+
+[`cover_sweep.mp4`](examples/renders/cover_sweep.mp4) (24 s) sweeps those settings one at a time on
+one landscape (GrassAndSnow2 as the starting point): the snow's lowest height and its fuzz, how
+steep snow and grass may lie, the dark grass's coverage and the light grass's variation (the grass
+sweeps with the snow on high ground only). `sweep_cover.py` renders it, changing only the panel's
+live settings between frames:
+
+```
+python examples/sweep_cover.py frames 720 405 24 32
+python examples/make_video.py frames cover_sweep.mp4 --plain 10
+```
+
 ## How close it is
 
 Most of the importer is ported from Terragen's own code and checked against the engine's renders
