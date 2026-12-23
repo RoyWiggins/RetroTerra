@@ -53,7 +53,9 @@ class ADD_OT_terragen_landscape(bpy.types.Operator):
         ('129', '129 points', '128 cells across'),
         ('257', '257 points', "256 cells across, Terragen's default"),
         ('513', '513 points', '512 cells across'),
-        ('1025', '1025 points', '1024 cells across')])
+        ('1025', '1025 points', '1024 cells across'),
+        ('2049', '2049 points', '2048 cells across: turn on Large terrain'),
+        ('4097', '4097 points', '4096 cells across (123 km at 30 m): turn on Large terrain')])
     seed: IntProperty(name='Seed', default=1, min=0, max=2 ** 31 - 1,
                       description="The value Terragen gives the random number generator before generating")
     method: EnumProperty(name='Method', default='0', items=[
@@ -90,6 +92,11 @@ class ADD_OT_terragen_landscape(bpy.types.Operator):
     clouds: BoolProperty(name='Clouds', default=True, description="The atmosphere's cloud layer")
     step: IntProperty(name='Mesh step', default=1, min=1, max=16,
                       description='Use every Nth grid point (1: every point)')
+    large: BoolProperty(name='Large terrain', default=False,
+                        description='A coarse mesh that Cycles subdivides to about a pixel and lifts to the heights as it '
+                                    'renders: far less memory, for 2049 and 4097 points (renders in Cycles only)')
+    horizon_water: BoolProperty(name='Water to the horizon', default=False,
+                                description="The water reaches the horizon, curving with the planet, instead of ending with the terrain")
 
     def draw(self, context):
         lay = self.layout
@@ -107,7 +114,9 @@ class ADD_OT_terragen_landscape(bpy.types.Operator):
         sub = col.column(); sub.active = self.method != '0'
         sub.prop(self, 'origin')
         col.prop(self, 'scale')
-        col.prop(self, 'step')
+        col.prop(self, 'large')
+        sub = col.column(); sub.active = not self.large
+        sub.prop(self, 'step')
         col = lay.column(heading='Scene')
         col.prop(self, 'surface')
         col.prop(self, 'atmosphere')
@@ -117,6 +126,7 @@ class ADD_OT_terragen_landscape(bpy.types.Operator):
         col.prop(self, 'water')
         sub = col.column(); sub.active = self.water
         sub.prop(self, 'water_level')
+        sub.prop(self, 'horizon_water')
         col.prop(self, 'clouds')
 
     def execute(self, context):
@@ -138,7 +148,8 @@ class ADD_OT_terragen_landscape(bpy.types.Operator):
                                 self.water_level if self.water else None, self.scale)
         name = 'Terragen %d' % self.seed
         made = build.import_scene(context, terrain, layers, world, atmos, name=name, step=self.step,
-                                  water='ON' if self.water else 'OFF', clouds='AUTO' if self.clouds else 'OFF')
+                                  water='ON' if self.water else 'OFF', clouds='AUTO' if self.clouds else 'OFF',
+                                  large=self.large, horizon_water=self.horizon_water)
         cover.remember(made, 'landscape', self)
         if self.surface == 'CUSTOM' and layers:
             cover.mark_custom(made)

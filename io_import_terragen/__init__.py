@@ -67,6 +67,11 @@ class IMPORT_SCENE_OT_terragen(bpy.types.Operator, ImportHelper):
     step: IntProperty(name='Mesh step', default=1, min=1, max=16,
                       description='Use every Nth grid point (1: every point)')
     smooth: BoolProperty(name='Smooth shading', default=True)
+    large: BoolProperty(name='Large terrain', default=False,
+                        description='A coarse mesh that Cycles subdivides to about a pixel and lifts to the heights as it '
+                                    'renders: far less memory, for terrains of 2049 points and more (renders in Cycles only)')
+    horizon_water: BoolProperty(name='Water to the horizon', default=False,
+                                description='The water reaches the horizon, curving with the planet, instead of ending with the terrain')
     material: BoolProperty(name='Surface material', default=True)
     edge: FloatProperty(name='Layer edge softness', default=1.0, min=0.05, max=10.0,
                         description="How soft the edges between surface layers are, times the engine's")
@@ -102,13 +107,16 @@ class IMPORT_SCENE_OT_terragen(bpy.types.Operator, ImportHelper):
         col.prop(self, 'world_path')
         col.prop(self, 'atmosphere_path')
         col = lay.column(heading='Terrain')
-        col.prop(self, 'step')
+        col.prop(self, 'large')
+        sub = col.column(); sub.active = not self.large
+        sub.prop(self, 'step')
         col.prop(self, 'smooth')
         col.prop(self, 'material')
         sub = col.column(); sub.active = self.material
         sub.prop(self, 'edge'); sub.prop(self, 'bump_strength')
         col = lay.column(heading='Scene')
         col.prop(self, 'water')
+        col.prop(self, 'horizon_water')
         col.prop(self, 'clouds')
         col.prop(self, 'sun')
         col.prop(self, 'sky')
@@ -146,7 +154,7 @@ class IMPORT_SCENE_OT_terragen(bpy.types.Operator, ImportHelper):
                            smooth=self.smooth, material=self.material, water=self.water, sun=self.sun,
                            sky=self.sky, camera=self.camera, settings=self.settings, edge=self.edge,
                            bump_strength=self.bump_strength, haze=self.haze,
-                           clouds=self.clouds)
+                           clouds=self.clouds, large=self.large, horizon_water=self.horizon_water)
         cover.remember(made, 'import', self)
         if self.custom_cover and context.scene.terragen_cover:
             cover.mark_custom(made)

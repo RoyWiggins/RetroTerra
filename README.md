@@ -117,6 +117,26 @@ settings give exactly the same heights as the engine's, The
 sun can come from the atmosphere preset (the sunsets have a low sun) or be set by heading and
 altitude. The presets ship with the add-on in `presets/`.
 
+### Large terrains and water to the horizon
+
+![A 4097-point landscape, 123 km across](examples/renders/large_4097.jpg)
+
+**Large terrain** (in Add > Terragen Landscape and the importer) builds the land as a coarse flat
+mesh, 128 quads across, that Cycles subdivides to about a pixel as it renders and the material
+lifts to the engine's own triangle heights, read from the height image. Memory then follows the
+picture rather than the terrain: a 4097-point landscape (123 km across at 30 m, above, seed 9 with
+the size of features at -6) builds in about 2.5 minutes and renders at 960 × 540 in 10 GB, where a
+mesh at every point needs 9.4 GB already at 2049 points. On the test scenes it scores within
+0.0006 of the full mesh (islands 0.1422, t2a 0.2159, Rainier 0.1048). It renders in Cycles only.
+Add > Terragen Landscape now offers 2049 and 4097 points; at those sizes, lower the size of
+features (to -5 or -6) for mountains of the usual size rather than a few huge ones.
+
+![An island seen from offshore, the water reaching the horizon](examples/renders/horizon_water.jpg)
+
+**Water to the horizon** replaces the water sheet over the terrain with a disc 400 km across round
+it, curving down with the planet, so the haze takes it into the sky at the horizon instead of the
+sea stopping at the terrain's edge (the engine's own water ends there).
+
 ### Your own ground cover
 
 The 3D view's sidebar (N, Terragen tab) has a **Ground Cover** panel: a list of surface layers

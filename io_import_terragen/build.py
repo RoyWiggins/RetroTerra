@@ -224,7 +224,8 @@ def _new_material(name):
 
 
 # ------------------------------------------------------------------------------------ mesh
-def build_terrain_mesh(name, terrain, step=1, smooth=True):
+def build_terrain_mesh(name, terrain, step=1, smooth=True, flat=False):
+    """flat: every point at height 0, for the material to lift (large terrains, see LARGE_*)"""
     import numpy as np
     w, h, s = terrain.w, terrain.h, terrain.scale
     xs = np.arange(0, w, step)
@@ -239,7 +240,7 @@ def build_terrain_mesh(name, terrain, step=1, smooth=True):
     co = np.empty((ny, nx, 3), dtype=np.float32)
     co[..., 0] = gx * s
     co[..., 1] = gy * s
-    co[..., 2] = z[np.ix_(ys, xs)]
+    co[..., 2] = 0.0 if flat else z[np.ix_(ys, xs)]
     # quads, counter-clockwise seen from above
     idx = np.arange(nx * ny).reshape(ny, nx)
     a = idx[:-1, :-1].ravel(); b = idx[:-1, 1:].ravel(); c = idx[1:, 1:].ravel(); d = idx[1:, :-1].ravel()
@@ -302,11 +303,9 @@ def _height_image(name, terrain):
     return img
 
 
-def _engine_gradient(T, img, terrain, gx, gy):
-    """The ground's slope as the engine's shade_point takes it: central differences of
-    terrain_height at +-0.5 grid, where terrain_height is linear over the two triangles of a
-    cell split from (x+1, y) to (x, y+1).  So the slope is the triangles' own, blended across
-    their edges over a grid unit, and never jumps.  Returns (dz/dx, dz/dy), metres per metre."""
+def _triangle_height(T, img, terrain, x, y):
+    """terrain_height at grid coordinates (sockets) x, y, in metres: linear over the two triangles
+    of a cell split from (x+1, y) to (x, y+1), read from the height image (_height_image)."""
     w, h = terrain.w, terrain.h
 
     def texel(i, j):
@@ -322,24 +321,55 @@ def _engine_gradient(T, img, terrain, gx, gy):
         T.link(tex.outputs['Color'], sc.inputs[0])
         return sc.outputs[0]
 
+    i, j = T.math('FLOOR', x), T.math('FLOOR', y)
+    fx, fy = T.math('SUBTRACT', x, i), T.math('SUBTRACT', y, j)
+    i1, j1 = T.math('ADD', i, 1.0), T.math('ADD', j, 1.0)
+    h00, h10, h01, h11 = texel(i, j), texel(i1, j), texel(i, j1), texel(i1, j1)
+    # fx + fy < 1: h00 + (h10 - h00) fx + (h01 - h00) fy
+    lo = T.math('ADD', h00, T.math('ADD', T.math('MULTIPLY', T.math('SUBTRACT', h10, h00), fx),
+                                    T.math('MULTIPLY', T.math('SUBTRACT', h01, h00), fy)))
+    # otherwise: h11 + (h01 - h11)(1 - fx) + (h10 - h11)(1 - fy)
+    hi = T.math('ADD', h11, T.math('ADD', T.math('MULTIPLY', T.math('SUBTRACT', h01, h11), T.math('SUBTRACT', 1.0, fx)),
+                                    T.math('MULTIPLY', T.math('SUBTRACT', h10, h11), T.math('SUBTRACT', 1.0, fy))))
+    upper = T.math('GREATER_THAN', T.math('ADD', fx, fy), 1.0)
+    return T.mix_f(upper, lo, hi)
+
+
+def _engine_gradient(T, img, terrain, gx, gy):
+    """The ground's slope as the engine's shade_point takes it: central differences of
+    terrain_height at +-0.5 grid, where terrain_height is linear over the two triangles of a
+    cell split from (x+1, y) to (x, y+1).  So the slope is the triangles' own, blended across
+    their edges over a grid unit, and never jumps.  Returns (dz/dx, dz/dy), metres per metre."""
     def height(x, y):
-        i, j = T.math('FLOOR', x), T.math('FLOOR', y)
-        fx, fy = T.math('SUBTRACT', x, i), T.math('SUBTRACT', y, j)
-        i1, j1 = T.math('ADD', i, 1.0), T.math('ADD', j, 1.0)
-        h00, h10, h01, h11 = texel(i, j), texel(i1, j), texel(i, j1), texel(i1, j1)
-        # fx + fy < 1: h00 + (h10 - h00) fx + (h01 - h00) fy
-        lo = T.math('ADD', h00, T.math('ADD', T.math('MULTIPLY', T.math('SUBTRACT', h10, h00), fx),
-                                        T.math('MULTIPLY', T.math('SUBTRACT', h01, h00), fy)))
-        # otherwise: h11 + (h01 - h11)(1 - fx) + (h10 - h11)(1 - fy)
-        hi = T.math('ADD', h11, T.math('ADD', T.math('MULTIPLY', T.math('SUBTRACT', h01, h11), T.math('SUBTRACT', 1.0, fx)),
-                                        T.math('MULTIPLY', T.math('SUBTRACT', h10, h11), T.math('SUBTRACT', 1.0, fy))))
-        upper = T.math('GREATER_THAN', T.math('ADD', fx, fy), 1.0)
-        return T.mix_f(upper, lo, hi)
+        return _triangle_height(T, img, terrain, x, y)
 
     inv = 1.0 / terrain.scale
     dx = T.math('SUBTRACT', height(T.math('ADD', gx, 0.5), gy), height(T.math('SUBTRACT', gx, 0.5), gy))
     dy = T.math('SUBTRACT', height(gx, T.math('ADD', gy, 0.5)), height(gx, T.math('SUBTRACT', gy, 0.5)))
     return T.math('MULTIPLY', dx, inv), T.math('MULTIPLY', dy, inv)
+
+
+def _roughness_image(name, terrain):
+    """formats.roughness_map as a float image, one texel per grid point (large terrains, whose
+    coarse mesh can't carry it as a point attribute)."""
+    import numpy as np
+    w, h = terrain.w, terrain.h
+    r = formats.roughness_map(terrain).reshape(h, w).astype(np.float32)
+    img = bpy.data.images.new(name, w, h, alpha=False, float_buffer=True)
+    try:
+        img.colorspace_settings.name = 'Non-Color'
+    except TypeError:
+        pass
+    px = np.empty((h, w, 4), dtype=np.float32)
+    px[..., 0] = px[..., 1] = px[..., 2] = r
+    px[..., 3] = 1.0
+    img.pixels.foreach_set(px.ravel())
+    img.file_format = 'OPEN_EXR'
+    try:
+        img.pack()
+    except RuntimeError:
+        pass
+    return img
 
 
 def _noise_slope_image():
@@ -399,7 +429,7 @@ def _noise_table_image():
 
 
 def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, haze=None, pixel_angle=None, s=None,
-                           sun_in_shader=False):
+                           sun_in_shader=False, large=False):
     """The terrain's material from its surface layers (see the module's notes)."""
     m = _new_material(name)
     T = _Tree(m.node_tree)
@@ -561,8 +591,36 @@ def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, h
             total = v if total is None else G.math('ADD', total, v)
         return G.finish([('n', total)])['n']
 
-    rattr = T.node('ShaderNodeAttribute', (-1800, -400), attribute_name='tg_roughness')
-    rough = _sock(rattr.outputs, 'Fac', 'Factor')
+    himg = _height_image(name + ' heights', terrain) if (large or (ENGINE_GRAD and not terrain.curved)) else None
+    if large:
+        # the coarse mesh can't carry the roughness at every point: read it from an image
+        rv = T.node('ShaderNodeCombineXYZ')
+        T.link(T.math('DIVIDE', T.math('ADD', gx, 0.5), float(terrain.w)), rv.inputs[0])
+        T.link(T.math('DIVIDE', T.math('ADD', gy, 0.5), float(terrain.h)), rv.inputs[1])
+        rtex = T.node('ShaderNodeTexImage')
+        rtex.image = _roughness_image(name + ' roughness', terrain)
+        rtex.interpolation = 'Linear'
+        rtex.extension = 'EXTEND'
+        T.link(rv.outputs[0], rtex.inputs['Vector'])
+        rsep = T.node('ShaderNodeSeparateColor')
+        T.link(rtex.outputs['Color'], rsep.inputs[0])
+        rough = rsep.outputs[0]
+        # the land itself: the flat coarse mesh lifted to the engine's triangles, diced by Cycles
+        # to about a pixel (LARGE_PIXEL); grid units here are those of the undisplaced point
+        disp = T.node('ShaderNodeDisplacement')
+        disp.space = 'OBJECT'
+        disp.inputs['Midlevel'].default_value = 0.0
+        disp.inputs['Scale'].default_value = 1.0
+        T.link(_triangle_height(T, himg, terrain, gx, gy),
+               disp.inputs['Height'])
+        T.link(disp.outputs[0], out.inputs['Displacement'])
+        try:
+            m.displacement_method = 'DISPLACEMENT'
+        except AttributeError:
+            m.cycles.displacement_method = 'DISPLACEMENT'
+    else:
+        rattr = T.node('ShaderNodeAttribute', (-1800, -400), attribute_name='tg_roughness')
+        rough = _sock(rattr.outputs, 'Fac', 'Factor')
 
     # The slope the engine works with comes from its triangles (see _engine_gradient)
     geo = T.node('ShaderNodeNewGeometry', (-1800, -200))
@@ -577,7 +635,7 @@ def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, h
     sgx, sgy = obj_grad(geo.outputs['Normal'])                 # smooth surface
     tgx, tgy = obj_grad(_sock(geo.outputs, 'True Normal'))     # its triangles
     if ENGINE_GRAD and not terrain.curved:
-        tgx, tgy = _engine_gradient(T, _height_image(name + ' heights', terrain), terrain, gx, gy)
+        tgx, tgy = _engine_gradient(T, himg, terrain, gx, gy)
     gxs = T.math('ADD', T.math('MULTIPLY', tgx, TRI), T.math('MULTIPLY', sgx, 1.0 - TRI))
     gys = T.math('ADD', T.math('MULTIPLY', tgy, TRI), T.math('MULTIPLY', sgy, 1.0 - TRI))
     s_smooth = T.math('SQRT', T.math('ADD', T.math('MULTIPLY', sgx, sgx), T.math('MULTIPLY', sgy, sgy)))
@@ -1339,7 +1397,41 @@ def _engine_waves_group(T, name, x, y, lim):
     return G.finish([('waves', waves)])['waves']
 
 
-def build_water(name, terrain, s, collection, haze=None, pixel_angle=None):
+LARGE_QUADS = 128             # large terrains: the coarse mesh's quads across, before Cycles dices them
+LARGE_PIXEL = 1.0             # ... to about this many pixels (the engine shades one point per pixel)
+HORIZON_RADIUS = 200000.0     # metres: the water to the horizon reaches this far from the terrain's middle
+PLANET_RADIUS = 6370000.0     # metres: it curves down with the planet, r^2 / 2R
+
+
+def _horizon_water_mesh(name, terrain, z):
+    """A disc of water round the terrain's middle out to HORIZON_RADIUS, curving down with the
+    planet, its rings wider apart further out (where a ring is a pixel or less anyway)."""
+    cx = (terrain.w - 1) * terrain.scale / 2.0
+    cy = (terrain.h - 1) * terrain.scale / 2.0
+    r0 = max(cx, cy) * 0.05
+    rings, r = [], r0
+    while r < HORIZON_RADIUS:
+        rings.append(r)
+        r *= 1.2
+    rings.append(HORIZON_RADIUS)
+    seg = 256
+    verts = [(cx, cy, z)]
+    for r in rings:
+        for k in range(seg):
+            a = 2.0 * math.pi * k / seg
+            verts.append((cx + r * math.cos(a), cy + r * math.sin(a), z - r * r / (2.0 * PLANET_RADIUS)))
+    faces = [(0, 1 + k, 1 + (k + 1) % seg) for k in range(seg)]
+    for ri in range(len(rings) - 1):
+        b0, b1 = 1 + ri * seg, 1 + (ri + 1) * seg
+        for k in range(seg):
+            faces.append((b0 + k, b0 + (k + 1) % seg, b1 + (k + 1) % seg, b1 + k))
+    me = bpy.data.meshes.new(name)
+    me.from_pydata(verts, [], faces)
+    me.update()
+    return me
+
+
+def build_water(name, terrain, s, collection, haze=None, pixel_angle=None, horizon=False):
     """The water: a flat sheet at the water level shaded as the engine's water_sample (0x10035020).
     Waves are the engine's folded noise (generate.wave_noise) across the wave size, each octave
     as high as the wave amplitude times the wave size, down to the facet's size.  Each facet
@@ -1350,10 +1442,14 @@ def build_water(name, terrain, s, collection, haze=None, pixel_angle=None):
     through, where it takes the water's own colour lit like land.  The sun's glint is added on
     top, past the clouds and the land, as the engine does."""
     ext_x, ext_y = (terrain.w - 1) * terrain.scale, (terrain.h - 1) * terrain.scale
-    me = bpy.data.meshes.new(name)
     z = s['water_level']
-    me.from_pydata([(0, 0, z), (ext_x, 0, z), (ext_x, ext_y, z), (0, ext_y, z)], [], [(0, 1, 2, 3)])
-    me.update()
+    if horizon:
+        # (an addition of this importer's: the engine's water ends with the terrain)
+        me = _horizon_water_mesh(name, terrain, z)
+    else:
+        me = bpy.data.meshes.new(name)
+        me.from_pydata([(0, 0, z), (ext_x, 0, z), (ext_x, ext_y, z), (0, ext_y, z)], [], [(0, 1, 2, 3)])
+        me.update()
     ob = bpy.data.objects.new(name, me)
     collection.objects.link(ob)
     m = _new_material(name)
@@ -2499,29 +2595,41 @@ def render_settings(scene, s):
 # ----------------------------------------------------------------------------------- all
 def import_scene(context, terrain, layers=None, world=None, atmosphere=None, name='Terragen',
                  step=1, smooth=True, material=True, water='AUTO', sun=True, sky='TERRAGEN',
-                 camera=True, settings=True, edge=1.0, bump_strength=1.0, haze=True, clouds='AUTO'):
+                 camera=True, settings=True, edge=1.0, bump_strength=1.0, haze=True, clouds='AUTO',
+                 large=False, horizon_water=False):
     """Adds the scene to a new collection and returns it.  water: 'AUTO' (when the world has a
-    water level, or the terrain dips below the default one), 'ON' or 'OFF'."""
+    water level, or the terrain dips below the default one), 'ON' or 'OFF'.  large: the terrain as
+    a coarse flat mesh that Cycles dices to about a pixel and the material lifts to the heights
+    (LARGE_*), for terrains too big for a mesh at every point; step is then worked out.
+    horizon_water: the water reaches the horizon instead of ending with the terrain."""
     s = formats.scene_settings(terrain, world, atmosphere)
     hz = None
     if haze and sky == 'TERRAGEN':
         hz = engine_haze(s, terrain) if ENGINE_ATMOSPHERE else haze_settings(s, terrain.scale)
     coll = bpy.data.collections.new(name)
     context.scene.collection.children.link(coll)
-    me = build_terrain_mesh(name + ' terrain', terrain, step=step, smooth=smooth)
+    if large:
+        step = max(1, (max(terrain.w, terrain.h) - 1) // LARGE_QUADS)
+    me = build_terrain_mesh(name + ' terrain', terrain, step=step, smooth=smooth, flat=large)
     ter = bpy.data.objects.new(name + ' terrain', me)
     coll.objects.link(ter)
+    if large:
+        mod = ter.modifiers.new('Dicing', 'SUBSURF')
+        mod.subdivision_type = 'SIMPLE'
+        mod.use_adaptive_subdivision = True
+        mod.adaptive_pixel_size = LARGE_PIXEL
     ter['terragen_scale'] = terrain.scale
     if material:
         mat = build_surface_material(name + ' surface', layers or default_layers(), terrain, edge, bump_strength, hz,
                                      2.0 / (max(s['zoom'], 1e-3) * max(s['image'][0], 1)), s if sky == 'TERRAGEN' else None,
-                                     sun_in_shader=ANALYTIC_SUN and ANALYTIC_AMBIENT and sun and sky == 'TERRAGEN')
+                                     sun_in_shader=ANALYTIC_SUN and ANALYTIC_AMBIENT and sun and sky == 'TERRAGEN',
+                                     large=large)
         me.materials.append(mat)
     made = {'terrain': ter}
     lo = min(float(v) for v in terrain.heights)
     if water == 'ON' or (water == 'AUTO' and (s['has_water'] or lo < s['water_level'])):
         made['water'] = build_water(name + ' water', terrain, s, coll, hz,
-                                     2.0 / (max(s['zoom'], 1e-3) * max(s['image'][0], 1)))
+                                     2.0 / (max(s['zoom'], 1e-3) * max(s['image'][0], 1)), horizon=horizon_water)
     if clouds == 'ON' or (clouds == 'AUTO' and s['clouds_on'] and sky == 'TERRAGEN'):
         made['clouds'] = build_clouds(name + ' clouds', terrain, s, coll, hz,
                                       2.0 / (max(s['zoom'], 1e-3) * max(s['image'][0], 1)))
