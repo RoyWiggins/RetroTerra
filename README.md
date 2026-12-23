@@ -137,6 +137,16 @@ features (to -5 or -6) for mountains of the usual size rather than a few huge on
 it, curving down with the planet, so the haze takes it into the sky at the horizon instead of the
 sea stopping at the terrain's edge (the engine's own water ends there).
 
+![A 257-point landscape repeated to 7 by 7 tiles, land out to the water's horizon](examples/renders/tiled.jpg)
+
+**Repeat terrain** (same places) repeats the terrain that many times further out on every side, so
+land reaches the horizon. The generator's subdivide and displace terrains wrap at their edges, so
+the copies join without a seam; the heights, slopes, roughness and both shadow maps (the land's
+and the air's, worked out on the terrain padded with itself so shadows cross the joins) wrap
+round, while the ground cover's noise does not, so each copy is coloured differently. It builds
+the land as a Large terrain. Above: seed 9 at 257 points, 3 copies out (7 × 7 tiles, 54 km),
+with water to the horizon past them.
+
 ### Your own ground cover
 
 The 3D view's sidebar (N, Terragen tab) has a **Ground Cover** panel: a list of surface layers

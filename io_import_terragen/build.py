@@ -224,6 +224,31 @@ def _new_material(name):
 
 
 # ------------------------------------------------------------------------------------ mesh
+def _flat_grid(name, x0, y0, x1, y1, nx, ny):
+    """A flat grid of nx by ny quads at height 0 from (x0, y0) to (x1, y1), metres (tiling
+    terrains: the material lifts it)."""
+    import numpy as np
+    xs = np.linspace(x0, x1, nx + 1, dtype=np.float32)
+    ys = np.linspace(y0, y1, ny + 1, dtype=np.float32)
+    gx, gy = np.meshgrid(xs, ys)
+    co = np.stack([gx, gy, np.zeros_like(gx)], axis=-1).ravel()
+    idx = np.arange((nx + 1) * (ny + 1)).reshape(ny + 1, nx + 1)
+    a = idx[:-1, :-1].ravel(); b = idx[:-1, 1:].ravel(); c = idx[1:, 1:].ravel(); d = idx[1:, :-1].ravel()
+    loops = np.stack([b, c, d, a], axis=1).ravel().astype(np.int32)
+    nf = len(a)
+    me = bpy.data.meshes.new(name)
+    me.vertices.add((nx + 1) * (ny + 1))
+    me.vertices.foreach_set('co', co)
+    me.loops.add(len(loops))
+    me.loops.foreach_set('vertex_index', loops)
+    me.polygons.add(nf)
+    me.polygons.foreach_set('loop_start', np.arange(0, 4 * nf, 4, dtype=np.int32))
+    me.update(calc_edges=True)
+    me.polygons.foreach_set('use_smooth', np.ones(nf, dtype=bool))
+    me.update()
+    return me
+
+
 def build_terrain_mesh(name, terrain, step=1, smooth=True, flat=False):
     """flat: every point at height 0, for the material to lift (large terrains, see LARGE_*)"""
     import numpy as np
@@ -309,6 +334,8 @@ def _triangle_height(T, img, terrain, x, y):
     w, h = terrain.w, terrain.h
 
     def texel(i, j):
+        if _TILE is not None:            # the point past the last is the first again
+            i, j = T.math('WRAP', i, float(_TILE[0]), 0.0), T.math('WRAP', j, float(_TILE[1]), 0.0)
         v = T.node('ShaderNodeCombineXYZ')
         T.link(T.math('DIVIDE', T.math('ADD', i, 0.5), float(w)), v.inputs[0])
         T.link(T.math('DIVIDE', T.math('ADD', j, 0.5), float(h)), v.inputs[1])
@@ -592,11 +619,12 @@ def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, h
         return G.finish([('n', total)])['n']
 
     himg = _height_image(name + ' heights', terrain) if (large or (ENGINE_GRAD and not terrain.curved)) else None
+    gx_s, gy_s = _wrap_xy(T, gx, gy)       # for the terrain's shape (it may tile); the noise keeps gx, gy
     if large:
         # the coarse mesh can't carry the roughness at every point: read it from an image
         rv = T.node('ShaderNodeCombineXYZ')
-        T.link(T.math('DIVIDE', T.math('ADD', gx, 0.5), float(terrain.w)), rv.inputs[0])
-        T.link(T.math('DIVIDE', T.math('ADD', gy, 0.5), float(terrain.h)), rv.inputs[1])
+        T.link(T.math('DIVIDE', T.math('ADD', gx_s, 0.5), float(terrain.w)), rv.inputs[0])
+        T.link(T.math('DIVIDE', T.math('ADD', gy_s, 0.5), float(terrain.h)), rv.inputs[1])
         rtex = T.node('ShaderNodeTexImage')
         rtex.image = _roughness_image(name + ' roughness', terrain)
         rtex.interpolation = 'Linear'
@@ -611,7 +639,7 @@ def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, h
         disp.space = 'OBJECT'
         disp.inputs['Midlevel'].default_value = 0.0
         disp.inputs['Scale'].default_value = 1.0
-        T.link(_triangle_height(T, himg, terrain, gx, gy),
+        T.link(_triangle_height(T, himg, terrain, gx_s, gy_s),
                disp.inputs['Height'])
         T.link(disp.outputs[0], out.inputs['Displacement'])
         try:
@@ -635,7 +663,7 @@ def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, h
     sgx, sgy = obj_grad(geo.outputs['Normal'])                 # smooth surface
     tgx, tgy = obj_grad(_sock(geo.outputs, 'True Normal'))     # its triangles
     if ENGINE_GRAD and not terrain.curved:
-        tgx, tgy = _engine_gradient(T, himg, terrain, gx, gy)
+        tgx, tgy = _engine_gradient(T, himg, terrain, gx_s, gy_s)
     gxs = T.math('ADD', T.math('MULTIPLY', tgx, TRI), T.math('MULTIPLY', sgx, 1.0 - TRI))
     gys = T.math('ADD', T.math('MULTIPLY', tgy, TRI), T.math('MULTIPLY', sgy, 1.0 - TRI))
     s_smooth = T.math('SQRT', T.math('ADD', T.math('MULTIPLY', sgx, sgx), T.math('MULTIPLY', sgy, sgy)))
@@ -1034,7 +1062,16 @@ def _shadow_image(terrain, heading, alt, upstream=False):
     import numpy as np
     w, h = terrain.w, terrain.h
     z = np.asarray(terrain.heights, dtype=np.float64).reshape(h, w) / terrain.scale
-    sh = np.maximum(shadow_heights(z, heading, alt, upstream), -SHADOW_OFFSET + 1.0).astype(np.float32) + SHADOW_OFFSET
+    if _TILE is not None:
+        # the terrain repeats: work the shadows out on it padded with itself, so that shadows
+        # cross the joins, and keep the middle
+        M = min(TILE_SHADOW_PAD, w - 1, h - 1)
+        zp = np.pad(z[:-1, :-1], M, mode='wrap')
+        shp = shadow_heights(zp, heading, alt, upstream)
+        sh_ = shp[M:M + h, M:M + w]
+    else:
+        sh_ = shadow_heights(z, heading, alt, upstream)
+    sh = np.maximum(sh_, -SHADOW_OFFSET + 1.0).astype(np.float32) + SHADOW_OFFSET
     img = bpy.data.images.new('Terragen land shadow' if upstream else 'Terragen air shadow', w, h, alpha=False,
                               float_buffer=True)
     try:
@@ -1141,6 +1178,7 @@ def _air_lit(T, haze, geo, psep, d):
         x = T.math('ADD', px, T.math('MULTIPLY', isep.outputs[0], t))
         y = T.math('ADD', py, T.math('MULTIPLY', isep.outputs[1], t))
         z = T.math('ADD', pz, T.math('MULTIPLY', isep.outputs[2], t))
+        x, y = _wrap_xy(T, x, y)
         v = T.node('ShaderNodeCombineXYZ')
         T.link(T.math('DIVIDE', T.math('ADD', x, 0.5), float(w)), v.inputs[0])
         T.link(T.math('DIVIDE', T.math('ADD', y, 0.5), float(h)), v.inputs[1])
@@ -1397,6 +1435,17 @@ def _engine_waves_group(T, name, x, y, lim):
     return G.finish([('waves', waves)])['waves']
 
 
+_TILE = None                  # while a tiling scene is built: the terrain's period (cells across, x and y)
+TILE_SHADOW_PAD = 1024        # tiling: grid points of the terrain padded round itself for the shadow maps
+
+
+def _wrap_xy(T, x, y):
+    """grid coordinates (sockets) folded into the terrain when it tiles; unchanged otherwise"""
+    if _TILE is None:
+        return x, y
+    return T.math('WRAP', x, float(_TILE[0]), 0.0), T.math('WRAP', y, float(_TILE[1]), 0.0)
+
+
 LARGE_QUADS = 128             # large terrains: the coarse mesh's quads across, before Cycles dices them
 LARGE_PIXEL = 1.0             # ... to about this many pixels (the engine shades one point per pixel)
 HORIZON_RADIUS = 200000.0     # metres: the water to the horizon reaches this far from the terrain's middle
@@ -1431,7 +1480,7 @@ def _horizon_water_mesh(name, terrain, z):
     return me
 
 
-def build_water(name, terrain, s, collection, haze=None, pixel_angle=None, horizon=False):
+def build_water(name, terrain, s, collection, haze=None, pixel_angle=None, horizon=False, tiles=0):
     """The water: a flat sheet at the water level shaded as the engine's water_sample (0x10035020).
     Waves are the engine's folded noise (generate.wave_noise) across the wave size, each octave
     as high as the wave amplitude times the wave size, down to the facet's size.  Each facet
@@ -1448,7 +1497,8 @@ def build_water(name, terrain, s, collection, haze=None, pixel_angle=None, horiz
         me = _horizon_water_mesh(name, terrain, z)
     else:
         me = bpy.data.meshes.new(name)
-        me.from_pydata([(0, 0, z), (ext_x, 0, z), (ext_x, ext_y, z), (0, ext_y, z)], [], [(0, 1, 2, 3)])
+        x0, y0, x1, y1 = -tiles * ext_x, -tiles * ext_y, (tiles + 1) * ext_x, (tiles + 1) * ext_y
+        me.from_pydata([(x0, y0, z), (x1, y0, z), (x1, y1, z), (x0, y1, z)], [], [(0, 1, 2, 3)])
         me.update()
     ob = bpy.data.objects.new(name, me)
     collection.objects.link(ob)
@@ -2383,6 +2433,7 @@ def sun_light(T, s, terrain, colour, normal):
         psep = T.node('ShaderNodeSeparateXYZ')
         T.link(geo.outputs['Position'], psep.inputs[0])
         px, py, pz = (T.math('DIVIDE', psep.outputs[i], terrain.scale) for i in range(3))
+        px, py = _wrap_xy(T, px, py)
         v = T.node('ShaderNodeCombineXYZ')
         T.link(T.math('DIVIDE', T.math('ADD', px, 0.5), float(w)), v.inputs[0])
         T.link(T.math('DIVIDE', T.math('ADD', py, 0.5), float(h)), v.inputs[1])
@@ -2596,12 +2647,27 @@ def render_settings(scene, s):
 def import_scene(context, terrain, layers=None, world=None, atmosphere=None, name='Terragen',
                  step=1, smooth=True, material=True, water='AUTO', sun=True, sky='TERRAGEN',
                  camera=True, settings=True, edge=1.0, bump_strength=1.0, haze=True, clouds='AUTO',
-                 large=False, horizon_water=False):
+                 large=False, horizon_water=False, tiles=0):
     """Adds the scene to a new collection and returns it.  water: 'AUTO' (when the world has a
     water level, or the terrain dips below the default one), 'ON' or 'OFF'.  large: the terrain as
     a coarse flat mesh that Cycles dices to about a pixel and the material lifts to the heights
     (LARGE_*), for terrains too big for a mesh at every point; step is then worked out.
-    horizon_water: the water reaches the horizon instead of ending with the terrain."""
+    horizon_water: the water reaches the horizon instead of ending with the terrain.  tiles: the
+    terrain repeats this many times further out on every side (the generator's subdivide and
+    displace terrains join seamlessly; others show a seam), as a large terrain."""
+    global _TILE
+    if tiles > 0:
+        large = True
+        _TILE = (terrain.w - 1, terrain.h - 1)
+    try:
+        return _import_scene(context, terrain, layers, world, atmosphere, name, step, smooth, material, water, sun, sky,
+                             camera, settings, edge, bump_strength, haze, clouds, large, horizon_water, tiles)
+    finally:
+        _TILE = None
+
+
+def _import_scene(context, terrain, layers, world, atmosphere, name, step, smooth, material, water, sun, sky,
+                  camera, settings, edge, bump_strength, haze, clouds, large, horizon_water, tiles):
     s = formats.scene_settings(terrain, world, atmosphere)
     hz = None
     if haze and sky == 'TERRAGEN':
@@ -2610,7 +2676,12 @@ def import_scene(context, terrain, layers=None, world=None, atmosphere=None, nam
     context.scene.collection.children.link(coll)
     if large:
         step = max(1, (max(terrain.w, terrain.h) - 1) // LARGE_QUADS)
-    me = build_terrain_mesh(name + ' terrain', terrain, step=step, smooth=smooth, flat=large)
+    if tiles > 0:
+        ex, ey = (terrain.w - 1) * terrain.scale, (terrain.h - 1) * terrain.scale
+        n = min(LARGE_QUADS * (2 * tiles + 1), 1024)
+        me = _flat_grid(name + ' terrain', -tiles * ex, -tiles * ey, (tiles + 1) * ex, (tiles + 1) * ey, n, n)
+    else:
+        me = build_terrain_mesh(name + ' terrain', terrain, step=step, smooth=smooth, flat=large)
     ter = bpy.data.objects.new(name + ' terrain', me)
     coll.objects.link(ter)
     if large:
@@ -2629,7 +2700,8 @@ def import_scene(context, terrain, layers=None, world=None, atmosphere=None, nam
     lo = min(float(v) for v in terrain.heights)
     if water == 'ON' or (water == 'AUTO' and (s['has_water'] or lo < s['water_level'])):
         made['water'] = build_water(name + ' water', terrain, s, coll, hz,
-                                     2.0 / (max(s['zoom'], 1e-3) * max(s['image'][0], 1)), horizon=horizon_water)
+                                     2.0 / (max(s['zoom'], 1e-3) * max(s['image'][0], 1)), horizon=horizon_water,
+                                     tiles=tiles)
     if clouds == 'ON' or (clouds == 'AUTO' and s['clouds_on'] and sky == 'TERRAGEN'):
         made['clouds'] = build_clouds(name + ' clouds', terrain, s, coll, hz,
                                       2.0 / (max(s['zoom'], 1e-3) * max(s['image'][0], 1)))

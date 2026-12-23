@@ -95,6 +95,9 @@ class ADD_OT_terragen_landscape(bpy.types.Operator):
     large: BoolProperty(name='Large terrain', default=False,
                         description='A coarse mesh that Cycles subdivides to about a pixel and lifts to the heights as it '
                                     'renders: far less memory, for 2049 and 4097 points (renders in Cycles only)')
+    tiles: IntProperty(name='Repeat terrain', default=0, min=0, max=16,
+                       description='Repeat the terrain this many times further out on every side, so land reaches the horizon '
+                                   "(turns on Large terrain; the generator's terrains join without a seam)")
     horizon_water: BoolProperty(name='Water to the horizon', default=False,
                                 description="The water reaches the horizon, curving with the planet, instead of ending with the terrain")
 
@@ -115,7 +118,8 @@ class ADD_OT_terragen_landscape(bpy.types.Operator):
         sub.prop(self, 'origin')
         col.prop(self, 'scale')
         col.prop(self, 'large')
-        sub = col.column(); sub.active = not self.large
+        col.prop(self, 'tiles')
+        sub = col.column(); sub.active = not (self.large or self.tiles)
         sub.prop(self, 'step')
         col = lay.column(heading='Scene')
         col.prop(self, 'surface')
@@ -149,7 +153,8 @@ class ADD_OT_terragen_landscape(bpy.types.Operator):
         name = 'Terragen %d' % self.seed
         made = build.import_scene(context, terrain, layers, world, atmos, name=name, step=self.step,
                                   water='ON' if self.water else 'OFF', clouds='AUTO' if self.clouds else 'OFF',
-                                  large=self.large, horizon_water=self.horizon_water)
+                                  large=self.large, horizon_water=self.horizon_water,
+                                  tiles=self.tiles)
         cover.remember(made, 'landscape', self)
         if self.surface == 'CUSTOM' and layers:
             cover.mark_custom(made)

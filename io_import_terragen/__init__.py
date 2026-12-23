@@ -70,6 +70,9 @@ class IMPORT_SCENE_OT_terragen(bpy.types.Operator, ImportHelper):
     large: BoolProperty(name='Large terrain', default=False,
                         description='A coarse mesh that Cycles subdivides to about a pixel and lifts to the heights as it '
                                     'renders: far less memory, for terrains of 2049 points and more (renders in Cycles only)')
+    tiles: IntProperty(name='Repeat terrain', default=0, min=0, max=16,
+                       description='Repeat the terrain this many times further out on every side, so land reaches the horizon '
+                                   "(turns on Large terrain; the generator's terrains join without a seam)")
     horizon_water: BoolProperty(name='Water to the horizon', default=False,
                                 description='The water reaches the horizon, curving with the planet, instead of ending with the terrain')
     material: BoolProperty(name='Surface material', default=True)
@@ -108,7 +111,8 @@ class IMPORT_SCENE_OT_terragen(bpy.types.Operator, ImportHelper):
         col.prop(self, 'atmosphere_path')
         col = lay.column(heading='Terrain')
         col.prop(self, 'large')
-        sub = col.column(); sub.active = not self.large
+        col.prop(self, 'tiles')
+        sub = col.column(); sub.active = not (self.large or self.tiles)
         sub.prop(self, 'step')
         col.prop(self, 'smooth')
         col.prop(self, 'material')
@@ -154,7 +158,8 @@ class IMPORT_SCENE_OT_terragen(bpy.types.Operator, ImportHelper):
                            smooth=self.smooth, material=self.material, water=self.water, sun=self.sun,
                            sky=self.sky, camera=self.camera, settings=self.settings, edge=self.edge,
                            bump_strength=self.bump_strength, haze=self.haze,
-                           clouds=self.clouds, large=self.large, horizon_water=self.horizon_water)
+                           clouds=self.clouds, large=self.large, horizon_water=self.horizon_water,
+                           tiles=self.tiles)
         cover.remember(made, 'import', self)
         if self.custom_cover and context.scene.terragen_cover:
             cover.mark_custom(made)
