@@ -117,7 +117,7 @@ def _scale_heights(raw, base, k, sz):
 
 # ----------------------------------------------------------------------- chunked files (tgw, atm)
 GROUPS = {'WLDG', 'ANIM', 'TERR', 'WATR', 'ATLI', 'LIGT', 'SUN ', 'BGLI', 'LITA', 'GHAZ', 'CLDL', 'ATEF',
-          'LTEF', 'PEFL', 'SRFL', 'TERM', 'DENS', 'VART', 'BMTX', 'SETT'}
+          'LTEF', 'SRFL', 'TERM', 'DENS', 'VART', 'BMTX', 'SETT'}
 HEADERS = {b'TERRAGENWORLD2  ': 'world', b'TERRAGENATMOSPH2': 'atmosphere', b'TERRAGENSURFMAP2': 'surface'}
 
 
@@ -154,10 +154,44 @@ def _value(b, d, n, tag=None):
     return data.split(b'\0', 1)[0].decode('latin-1')
 
 
+def _plugin_effects(b, o, end):
+    """The plugin effects in a water chunk's PEFL: [{'name', 'settings': {tag: value}}] in order.
+    Settings are the plugin library's own block: BINA, then tag, type, length and data for each,
+    big-endian (unlike the rest of the file), colours as three uint16s with 256 as 1."""
+    out = []
+    for tag, d, n in _chunks(b, o, end):
+        if tag != 'EFID':
+            continue
+        e = {'name': '', 'settings': {}}
+        for t, p, m in _chunks(b, d, d + n):
+            if t == 'NAME':
+                e['name'] = b[p:p + m].split(b'\0', 1)[0].decode('latin-1')
+            elif t == 'SETT' and b[p:p + 4] == b'BINA':
+                k, stop = p + 4, p + m
+                while k + 12 <= stop:
+                    key, kind, size = b[k:k + 4].decode('latin-1'), b[k + 4:k + 8], struct.unpack_from('>I', b, k + 8)[0]
+                    data = b[k + 12:k + 12 + size]
+                    if k + 12 + size > stop:
+                        break
+                    if (kind, size) == (b'floa', 8):
+                        e['settings'][key] = struct.unpack('>d', data)[0]
+                    elif (kind, size) == (b'inte', 4):
+                        e['settings'][key] = struct.unpack('>i', data)[0]
+                    elif (kind, size) == (b'bool', 1):
+                        e['settings'][key] = data != b'\0'
+                    elif (kind, size) == (b'colr', 6):
+                        e['settings'][key] = tuple(v / 256.0 for v in struct.unpack('>3H', data))
+                    k += 12 + size
+        if e['name']:
+            out.append(e)
+    return out
+
+
 def read_chunks(path_or_bytes):
     """A .tgw or .atm file as {'kind': 'world' | 'atmosphere', 'WLDG': {'CAMX': 128.0, ...}, ...}.
 
-    Group chunks become dicts; a tag seen twice in one group keeps its first value."""
+    Group chunks become dicts; a tag seen twice in one group keeps its first value.  PEFL, the
+    effects plugins add, is a list (_plugin_effects)."""
     b = _bytes(path_or_bytes)
     kind = HEADERS.get(b[:16])
     if kind is None or kind == 'surface':
@@ -166,7 +200,9 @@ def read_chunks(path_or_bytes):
     def walk(o, end):
         out = {}
         for tag, d, n in _chunks(b, o, end):
-            if tag in GROUPS:
+            if tag == 'PEFL':
+                v = _plugin_effects(b, d, d + n)
+            elif tag in GROUPS:
                 v = walk(d, d + n)
             else:
                 v = _value(b, d, n, tag)
