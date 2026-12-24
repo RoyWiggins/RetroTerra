@@ -86,6 +86,7 @@ ANALYTIC_SUN = True                 # the sun on the land worked out in the shad
 SUN_SHADOW_B = 0.125                # the engine's start of the walk over the point, grid units (0x1003c3f8)
 SUN_SHADOW_W = 0.1                  # grid units of height over which the land's shadow edge fades
 SHADER_SUN_K = 1.0                  # the shader's sun on the land, over the lamp's (FLIP)
+LAND_LIGHT_CAMERA_ONLY = True       # the land's sky light and shader sun light nothing else (no land-to-land light)
 BUMP_FBM_OCTAVES = 12               # octaves of the noise sum that varies each layer's bump strength
 FINE_W = 0.9                        # share of the coverage noise's spread that changes cube to cube
 TWO_PASS = True                     # surface_shade's second, finer coverage test (breaks up snow edges)
@@ -965,6 +966,19 @@ def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, h
             T.link(amb, a2.inputs[0])
             T.link(sun_light(T, s, terrain, colour, tw.outputs[0]), a2.inputs[1])
             amb = a2.outputs[0]
+        if LAND_LIGHT_CAMERA_ONLY:
+            # the land's own light is for the camera and reflections only: Cycles would otherwise
+            # take its lit slopes as lamps shining on the rest of it, which brightened faces in
+            # shade (cu2's backlit rock, 29% over the engine's); the engine has no such light
+            mx = T.node('ShaderNodeMixShader')
+            T.link(T.node('ShaderNodeLightPath').outputs['Is Diffuse Ray'], mx.inputs[0])
+            T.link(amb, mx.inputs[1])
+            amb = mx.outputs[0]
+            cm = getattr(m, 'cycles', None)
+            if cm is not None and hasattr(cm, 'emission_sampling'):
+                cm.emission_sampling = 'NONE'
+            elif cm is not None and hasattr(cm, 'sample_as_light'):
+                cm.sample_as_light = False
         T.link(amb, add.inputs[1])
     m['terragen_layers'] = [L.name for L in layers]
     return m
