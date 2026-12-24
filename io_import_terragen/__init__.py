@@ -12,7 +12,7 @@ import bpy
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 from bpy_extras.io_utils import ImportHelper
 
-from . import build, cover, formats, landscape
+from . import build, cover, formats, landscape, water_effects
 
 bl_info = {
     'name': 'Terragen Classic importer',
@@ -85,6 +85,8 @@ class IMPORT_SCENE_OT_terragen(bpy.types.Operator, ImportHelper):
         ('AUTO', 'Auto', 'When the world file sets a water level or the terrain dips below the default one'),
         ('ON', 'On', 'Always add the water plane'),
         ('OFF', 'Off', 'No water plane')])
+    water_effects: EnumProperty(name='Water effects', default='WORLD', items=water_effects.WHICH,
+                                description='Surf, whitecaps, ice, lava and ripples on the water')
     clouds: EnumProperty(name='Clouds', default='AUTO', items=[
         ('AUTO', 'Auto', 'The atmosphere\'s cloud layer, unless the world file turns clouds off (Terragen sky only)'),
         ('ON', 'On', 'Always add the cloud layer'),
@@ -120,7 +122,9 @@ class IMPORT_SCENE_OT_terragen(bpy.types.Operator, ImportHelper):
         sub.prop(self, 'edge'); sub.prop(self, 'bump_strength')
         col = lay.column(heading='Scene')
         col.prop(self, 'water')
-        col.prop(self, 'horizon_water')
+        sub = col.column(); sub.active = self.water != 'OFF'
+        sub.prop(self, 'horizon_water')
+        sub.prop(self, 'water_effects')
         col.prop(self, 'clouds')
         col.prop(self, 'sun')
         col.prop(self, 'sky')
@@ -153,19 +157,25 @@ class IMPORT_SCENE_OT_terragen(bpy.types.Operator, ImportHelper):
         except (OSError, formats.TerragenFormatError) as e:
             self.report({'ERROR'}, str(e))
             return {'CANCELLED'}
+        effects, unknown = {'WORLD': lambda: water_effects.from_world(world), 'NONE': lambda: ([], []),
+                            'CUSTOM': lambda: (water_effects.from_scene(context.scene), [])}[self.water_effects]()
+        if self.water_effects == 'WORLD' and effects:
+            water_effects.fill_scene(context.scene, effects)      # to change them from the sidebar
         name = os.path.splitext(os.path.basename(ter))[0]
         made = build.import_scene(context, terrain, layers, world, atmos, name=name, step=self.step,
                            smooth=self.smooth, material=self.material, water=self.water, sun=self.sun,
                            sky=self.sky, camera=self.camera, settings=self.settings, edge=self.edge,
                            bump_strength=self.bump_strength, haze=self.haze,
                            clouds=self.clouds, large=self.large, horizon_water=self.horizon_water,
-                           tiles=self.tiles)
+                           tiles=self.tiles, effects=effects)
         cover.remember(made, 'import', self)
         if self.custom_cover and context.scene.terragen_cover:
             cover.mark_custom(made)
             srf = ''
         used = ', '.join(os.path.basename(p) for p in (ter, srf, tgw, atm) if p)
         self.report({'INFO'}, 'Imported ' + used)
+        if unknown:
+            self.report({'WARNING'}, 'Left out water effects from plugins this add-on does not have: ' + ', '.join(unknown))
         return {'FINISHED'}
 
 
@@ -177,11 +187,13 @@ def register():
     bpy.utils.register_class(IMPORT_SCENE_OT_terragen)
     bpy.types.TOPBAR_MT_file_import.append(menu_func_import)
     cover.register()
+    water_effects.register()
     landscape.register()
 
 
 def unregister():
     landscape.unregister()
+    water_effects.unregister()
     cover.unregister()
     bpy.types.TOPBAR_MT_file_import.remove(menu_func_import)
     bpy.utils.unregister_class(IMPORT_SCENE_OT_terragen)

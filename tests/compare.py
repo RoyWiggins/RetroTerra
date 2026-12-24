@@ -3,10 +3,12 @@ NVIDIA's FLIP (lower is closer; pip install flip-evaluator pillow numpy, plus bp
 
     python tests/compare.py TAG [VIEW ...]          the views in scenes/views.txt if none given
     python tests/compare.py TAG --closeups          the close-up set in scenes/closeups.txt
+    python tests/compare.py TAG --effects           the water effects, in scenes/effects.txt
 
 Each scene is in tests/scenes/VIEW: VIEW.ter and VIEW.tgw (the terrain and the world file), the
-surface map and atmosphere it uses, and engine.png, the engine's 640 x 480 render of it.  Blender
-renders at W x H (320 x 240 by default) with SPP samples (16), through blender_smoke.py; the
+surface map and atmosphere it uses, and engine.png, the engine's 640 x 480 render of it.  (The
+water effects' are 320 x 240, by the engine with the WaterWorks plugin; the add-on's foam falls in
+other places, so they score higher than they look.)  Blender renders at W x H (320 x 240 by default) with SPP samples (16), through blender_smoke.py; the
 engine's render is shrunk to the same size (Lanczos) to score.  With MASK=1 the area the engine
 leaves black past the terrain's edge is left out of the score.
 
@@ -43,7 +45,7 @@ def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
     tag, rest = sys.argv[1], sys.argv[2:]
-    names = listed('closeups.txt') if rest == ['--closeups'] else rest or listed('views.txt')
+    names = listed(rest[0][2:] + '.txt') if rest in (['--closeups'], ['--effects']) else rest or listed('views.txt')
     scores = {}
     for n in names:
         src, d = os.path.join(SCENES, n), os.path.join(OUT, n)

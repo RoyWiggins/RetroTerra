@@ -7,7 +7,7 @@ import os
 import bpy
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty
 
-from . import build, cover, formats, generate
+from . import build, cover, formats, generate, water_effects
 
 PRESETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'presets')
 
@@ -89,6 +89,8 @@ class ADD_OT_terragen_landscape(bpy.types.Operator):
     water: BoolProperty(name='Water', default=True)
     water_level: FloatProperty(name='Water level', default=-300.0, unit='LENGTH',
                                description="Height of the water (Terragen's default: -10 grid points)")
+    water_effects: EnumProperty(name='Water effects', default='NONE', items=water_effects.WHICH[1:],
+                                description='Surf, whitecaps, ice, lava and ripples on the water')
     clouds: BoolProperty(name='Clouds', default=True, description="The atmosphere's cloud layer")
     step: IntProperty(name='Mesh step', default=1, min=1, max=16,
                       description='Use every Nth grid point (1: every point)')
@@ -131,6 +133,7 @@ class ADD_OT_terragen_landscape(bpy.types.Operator):
         sub = col.column(); sub.active = self.water
         sub.prop(self, 'water_level')
         sub.prop(self, 'horizon_water')
+        sub.prop(self, 'water_effects')
         col.prop(self, 'clouds')
 
     def execute(self, context):
@@ -154,7 +157,8 @@ class ADD_OT_terragen_landscape(bpy.types.Operator):
         made = build.import_scene(context, terrain, layers, world, atmos, name=name, step=self.step,
                                   water='ON' if self.water else 'OFF', clouds='AUTO' if self.clouds else 'OFF',
                                   large=self.large, horizon_water=self.horizon_water,
-                                  tiles=self.tiles)
+                                  tiles=self.tiles,
+                                  effects=water_effects.from_scene(context.scene) if self.water_effects == 'CUSTOM' else [])
         cover.remember(made, 'landscape', self)
         if self.surface == 'CUSTOM' and layers:
             cover.mark_custom(made)

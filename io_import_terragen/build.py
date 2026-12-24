@@ -22,7 +22,7 @@ import math
 import bpy
 from mathutils import Matrix, Vector
 
-from . import formats
+from . import formats, water_effects
 
 NOISE_SIZE = 64.0      # the coverage noise's largest features, grid units (gpu3d.js)
 # A layer covers the ground where noise N ~ Normal(mean, sd) is below its threshold (coverage less
@@ -1494,7 +1494,7 @@ def _horizon_water_mesh(name, terrain, z):
     return me
 
 
-def build_water(name, terrain, s, collection, haze=None, pixel_angle=None, horizon=False, tiles=0):
+def build_water(name, terrain, s, collection, haze=None, pixel_angle=None, horizon=False, tiles=0, effects=None):
     """The water: a flat sheet at the water level shaded as the engine's water_sample (0x10035020).
     Waves are the engine's folded noise (generate.wave_noise) across the wave size, each octave
     as high as the wave amplitude times the wave size, down to the facet's size.  Each facet
@@ -1503,7 +1503,8 @@ def build_water(name, terrain, s, collection, haze=None, pixel_angle=None, horiz
     normal and the eye, pulled towards 1 by t = 1 - exp(-TURB_K * amplitude), the water reflects
     F = (1 - c)^2 of what lies along the mirrored ray (land, sky, clouds) and lets the rest
     through, where it takes the water's own colour lit like land.  The sun's glint is added on
-    top, past the clouds and the land, as the engine does."""
+    top, past the clouds and the land, as the engine does.  effects: surf, ice and so on over it
+    (water_effects)."""
     ext_x, ext_y = (terrain.w - 1) * terrain.scale, (terrain.h - 1) * terrain.scale
     z = s['water_level']
     if horizon:
@@ -1529,7 +1530,36 @@ def build_water(name, terrain, s, collection, haze=None, pixel_angle=None, horiz
     T.link(tc.outputs['Object'], sep.inputs[0])
     u = T.math('DIVIDE', sep.outputs[0], ws)
     v = T.math('DIVIDE', sep.outputs[1], ws)
-    nrm = None
+    nrm = fx = None
+
+    def water_fx(xu, yu, step):
+        # the effects at a facet's point and a step along x and y (sockets in wave sizes)
+        k_ = ws / terrain.scale
+        x0_, y0_ = T.math('MULTIPLY', xu, k_), T.math('MULTIPLY', yu, k_)
+        st = T.math('MULTIPLY', step, k_)
+        img = _height_image(name + ' ground', terrain)
+
+        def ground(G, x, y):
+            x, y = _wrap_xy(G, x, y)
+            uv = G.node('ShaderNodeCombineXYZ')
+            G.link(G.math('DIVIDE', G.math('ADD', x, 0.5), float(terrain.w)), uv.inputs[0])
+            G.link(G.math('DIVIDE', G.math('ADD', y, 0.5), float(terrain.h)), uv.inputs[1])
+            tex = G.node('ShaderNodeTexImage', image=img, interpolation='Linear', extension='EXTEND')
+            G.link(uv.outputs[0], tex.inputs['Vector'])
+            sc = G.node('ShaderNodeSeparateColor')
+            G.link(tex.outputs['Color'], sc.inputs[0])
+            return G.math('DIVIDE', sc.outputs[0], terrain.scale)
+
+        here = T.math('DIVIDE', _triangle_height(T, img, terrain, x0_, y0_), terrain.scale)
+        depth = T.math('MAXIMUM', T.math('SUBTRACT', z / terrain.scale, here), 0.0)
+        if horizon and _TILE is None:
+            # past the terrain's edge the sea is deep
+            for c_, n_ in ((x0_, terrain.w), (y0_, terrain.h)):
+                out_ = T.math('MAXIMUM', T.math('LESS_THAN', c_, 0.0), T.math('GREATER_THAN', c_, n_ - 1.0))
+                depth = T.math('ADD', depth, T.math('MULTIPLY', out_, 1e6))
+        pts = [(x0_, y0_), (T.math('ADD', x0_, st), y0_), (x0_, T.math('ADD', y0_, st))]
+        return water_effects.shader(T, name + ' effects', effects, pts, depth, ground)
+
     if WATER_NOISE == 'engine' and WATER_FACETS and pixel_angle:
         # the engine's micropolygon: the power-of-two square about WATER_FACET_K land cubes across
         # (the quadtree's leaf); each sample's normal comes from the waves' height at its point and
@@ -1575,8 +1605,17 @@ def build_water(name, terrain, s, collection, haze=None, pixel_angle=None, horiz
         # heights are -waves * amp * ws; in wave sizes the slope is -(dh) * amp / cs
         k_ = amp * WATER_WAVE_K
         nv = T.node('ShaderNodeCombineXYZ')
-        T.link(T.math('DIVIDE', T.math('MULTIPLY', T.math('SUBTRACT', h1, h0), k_), cs), nv.inputs[0])
-        T.link(T.math('DIVIDE', T.math('MULTIPLY', T.math('SUBTRACT', h2, h0), k_), cs), nv.inputs[1])
+        dx_, dy_ = T.math('MULTIPLY', T.math('SUBTRACT', h1, h0), k_), T.math('MULTIPLY', T.math('SUBTRACT', h2, h0), k_)
+        if effects:
+            fx = water_fx(xs, ys, cs)
+            if fx['heights']:
+                if fx['calm']:
+                    dx_ = dy_ = 0.0
+                e0, e1, e2 = (T.math('MULTIPLY', e, terrain.scale / ws) for e in fx['heights'])
+                dx_ = T.math('SUBTRACT', dx_, T.math('SUBTRACT', e1, e0))
+                dy_ = T.math('SUBTRACT', dy_, T.math('SUBTRACT', e2, e0))
+        T.link(T.math('DIVIDE', dx_, cs), nv.inputs[0])
+        T.link(T.math('DIVIDE', dy_, cs), nv.inputs[1])
         nv.inputs[2].default_value = 1.0
         nn = T.node('ShaderNodeVectorMath', operation='NORMALIZE')
         T.link(nv.outputs[0], nn.inputs[0])
@@ -1618,6 +1657,8 @@ def build_water(name, terrain, s, collection, haze=None, pixel_angle=None, horiz
             bump.inputs['Filter Width'].default_value = WATER_FILTER
         T.link(T.math('MULTIPLY', waves, -amp * ws * WATER_WAVE_K), _sock(bump.inputs, 'Height'))
         nrm = bump.outputs[0]
+        if effects:
+            fx = water_fx(u, v, T.val(0.1))         # (without the heights: there are no facets to tilt)
     geo = T.node('ShaderNodeNewGeometry', (-200, 300))
     if not WATER_ENGINE:
         bsdf = T.node('ShaderNodeBsdfPrincipled', (500, 0))
@@ -1636,7 +1677,10 @@ def build_water(name, terrain, s, collection, haze=None, pixel_angle=None, horiz
     c = T.math('ADD', T.math('MULTIPLY', _sock(dot.outputs, 'Value'), 1.0 - tt), tt)
     F = T.math('POWER', T.math('SUBTRACT', 1.0, T.math('MINIMUM', T.math('ABSOLUTE', c), 1.0)), 1.0 / WATER_FRESNEL_K)
     lo, hi = s['water_reflect_normal'], s['water_reflect_grazing']
-    refl = T.math('ADD', T.math('MULTIPLY', F, hi - lo), lo)
+    if fx and fx['reflect'] is not None:
+        refl = T.mix_f(F, T.val(lo), T.math('MULTIPLY', fx['reflect'], hi))
+    else:
+        refl = T.math('ADD', T.math('MULTIPLY', F, hi - lo), lo)
     # reflected: a sharp mirror (the sky adds the glint); the sun light itself is left out of it
     gl = T.node('ShaderNodeBsdfGlossy', (500, 200))
     if hasattr(gl, 'distribution'):
@@ -1679,8 +1723,25 @@ def build_water(name, terrain, s, collection, haze=None, pixel_angle=None, horiz
     through = T.node('ShaderNodeVectorMath', operation='SCALE')
     through.inputs[0].default_value = tuple(k * WATER_THROUGH_K for k in wcol)
     T.link(T.math('SUBTRACT', 1.0, F), _sock(through.inputs, 'Scale'))
-    tcol = tint(T, through.outputs[0], HZ) if HZ else through.outputs[0]
+    under, dnrm = through.outputs[0], geo.outputs['Normal']
     dif = T.node('ShaderNodeBsdfDiffuse', (500, -100))
+    if fx and fx['density'] is not None:
+        # a layer on the water (water_sample's scatter): it hides 1 - e^(-density (1 + 1 / c)) of
+        # what is under it, more the lower the view, and is matt in its own colour, lit by the
+        # facet's own normal, with what the water's reflection leaves
+        hide = T.math('SUBTRACT', 1.0, T.math('EXPONENT', T.math('MULTIPLY', T.math('MULTIPLY', fx['density'], -1.0),
+                      T.math('ADD', T.math('DIVIDE', 1.0, T.math('MAXIMUM', c, 1e-3)), 1.0))))
+        on_ = T.node('ShaderNodeVectorMath', operation='SCALE')
+        T.link(fx['colour'], on_.inputs[0])
+        T.link(T.math('MULTIPLY', hide, T.math('SUBTRACT', 1.0, refl)), _sock(on_.inputs, 'Scale'))
+        un_ = T.node('ShaderNodeVectorMath', operation='SCALE')
+        T.link(under, un_.inputs[0])
+        T.link(T.math('SUBTRACT', 1.0, hide), _sock(un_.inputs, 'Scale'))
+        sum_ = T.node('ShaderNodeVectorMath', operation='ADD')
+        T.link(on_.outputs[0], sum_.inputs[0]); T.link(un_.outputs[0], sum_.inputs[1])
+        under, dnrm = sum_.outputs[0], nrm
+        T.link(nrm, dif.inputs['Normal'])
+    tcol = tint(T, under, HZ) if HZ else under
     T.link(tcol, dif.inputs['Color'])
     add = T.node('ShaderNodeAddShader')
     T.link(gl.outputs[0], add.inputs[0])
@@ -1716,7 +1777,7 @@ def build_water(name, terrain, s, collection, haze=None, pixel_angle=None, horiz
     if ANALYTIC_AMBIENT and haze:
         add2 = T.node('ShaderNodeAddShader')
         T.link(lit, add2.inputs[0])
-        T.link(ambient(T, s, tcol, geo.outputs['Normal']), add2.inputs[1])
+        T.link(ambient(T, s, tcol, dnrm), add2.inputs[1])
         lit = add2.outputs[0]
     T.link(_hazed(T, lit, haze, HZ), out.inputs['Surface'])
     return ob
@@ -2661,27 +2722,30 @@ def render_settings(scene, s):
 def import_scene(context, terrain, layers=None, world=None, atmosphere=None, name='Terragen',
                  step=1, smooth=True, material=True, water='AUTO', sun=True, sky='TERRAGEN',
                  camera=True, settings=True, edge=1.0, bump_strength=1.0, haze=True, clouds='AUTO',
-                 large=False, horizon_water=False, tiles=0):
+                 large=False, horizon_water=False, tiles=0, effects=None):
     """Adds the scene to a new collection and returns it.  water: 'AUTO' (when the world has a
     water level, or the terrain dips below the default one), 'ON' or 'OFF'.  large: the terrain as
     a coarse flat mesh that Cycles dices to about a pixel and the material lifts to the heights
     (LARGE_*), for terrains too big for a mesh at every point; step is then worked out.
     horizon_water: the water reaches the horizon instead of ending with the terrain.  tiles: the
     terrain repeats this many times further out on every side (the generator's subdivide and
-    displace terrains join seamlessly; others show a seam), as a large terrain."""
+    displace terrains join seamlessly; others show a seam), as a large terrain.  effects: what is on
+    the water, as water_effects.from_world gives it (None: what the world file has)."""
     global _TILE
     if tiles > 0:
         large = True
         _TILE = (terrain.w - 1, terrain.h - 1)
     try:
         return _import_scene(context, terrain, layers, world, atmosphere, name, step, smooth, material, water, sun, sky,
-                             camera, settings, edge, bump_strength, haze, clouds, large, horizon_water, tiles)
+                             camera, settings, edge, bump_strength, haze, clouds, large, horizon_water, tiles, effects)
     finally:
         _TILE = None
 
 
 def _import_scene(context, terrain, layers, world, atmosphere, name, step, smooth, material, water, sun, sky,
-                  camera, settings, edge, bump_strength, haze, clouds, large, horizon_water, tiles):
+                  camera, settings, edge, bump_strength, haze, clouds, large, horizon_water, tiles, effects):
+    if effects is None:
+        effects = water_effects.from_world(world)[0]
     s = formats.scene_settings(terrain, world, atmosphere)
     hz = None
     if haze and sky == 'TERRAGEN':
@@ -2715,7 +2779,7 @@ def _import_scene(context, terrain, layers, world, atmosphere, name, step, smoot
     if water == 'ON' or (water == 'AUTO' and (s['has_water'] or lo < s['water_level'])):
         made['water'] = build_water(name + ' water', terrain, s, coll, hz,
                                      2.0 / (max(s['zoom'], 1e-3) * max(s['image'][0], 1)), horizon=horizon_water,
-                                     tiles=tiles)
+                                     tiles=tiles, effects=effects)
     if clouds == 'ON' or (clouds == 'AUTO' and s['clouds_on'] and sky == 'TERRAGEN'):
         made['clouds'] = build_clouds(name + ' clouds', terrain, s, coll, hz,
                                       2.0 / (max(s['zoom'], 1e-3) * max(s['image'][0], 1)))

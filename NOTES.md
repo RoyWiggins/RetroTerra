@@ -125,6 +125,54 @@ code, each checked against values logged in the engine itself:
   air just under the clouds, so their shaded parts came out too dark). Like the engine's it
   casts no shadows. *Clouds* in the import options turns it on or off.
 
+## Water effects
+
+`water_effects.py` puts surf, whitecaps, ice shelves, lava and ripples on the water, like those of
+WaterWorks 1.4, Jo Meder's 2002 plugin for Terragen. World files keep a plugin's effects and
+settings in the water's `PEFL` chunk; `formats.py` reads them.
+
+The plugin is free but not free to pass on, and no code of it is here, translated or otherwise. The
+shaders are the add-on's own, on Blender's noise, fitted to measurements of the plugin running in
+the engine: its output at 160,000 points at a time over flat and sloping sea beds, for a range of
+each setting. So the kind, size and amount of foam match, but each patch lies somewhere else.
+
+| Over a sea bed sloping from 0 to the breaking depth | Foam, plugin | Foam, add-on | Area, plugin | Area, add-on |
+|---|---|---|---|---|
+| Surf | 0.424 | 0.420 | 66.1% | 65.7% |
+| Surf, density 50 | 0.151 | 0.152 | 29.9% | 30.4% |
+| Surf, soft patches | 0.512 | 0.506 | 77.1% | 76.6% |
+| Surf, soft patches, density 60 | 0.216 | 0.213 | 41.4% | 40.7% |
+| Surf in 3 waves | 0.414 | 0.407 | 65.6% | 64.7% |
+| Surf in 5 waves, width 2, density 70, smooth shore | 0.326 | 0.314 | 71.1% | 67.8% |
+| Whitecaps, density 40 | 0.115 | 0.117 | 22.8% | 22.5% |
+
+(Foam is the average share of the water it hides, seen from 30 degrees or so.) Along the slope the
+average density follows the plugin's within 0.01 at every depth.
+
+FLIP on `tests/scenes/fx_*` (one cove, 320 x 240, 16 samples; without effects it scores 0.092). Where
+the foam lies differently both the plugin's patch and the add-on's count as errors, so the patchy
+ones score worst:
+
+| Surf | Soft surf | Waves | Whitecaps | Ice | Lava | Ripples |
+|---|---|---|---|---|---|---|
+| 0.130 | 0.174 | 0.135 | 0.260 | 0.128 | 0.342 | 0.189 |
+
+What each effect does, as measured:
+
+- **Surf** covers water shallower than the breaking depth with a web of thin lines (or soft
+  patches), thinning out with depth. Over the frothiness threshold its facets lean about and
+  reflect less. **Surf in waves** repeats it in equal steps of depth, each fading in at its outer edge.
+- **Whitecaps** are the soft patches with only the densest left, whatever the depth.
+- **Ice** hides about a quarter of the water seen from straight above and more at a slant, up to a
+  hard edge at its depth limit, with patches of a second colour.
+- **Lava** runs from black through red to yellow along a smoother noise, heaped up by another.
+- **Ripples** take the place of the waves: crests along the ground's contour lines, on ground blurred
+  over the water's depth. This one has no noise, so it falls where the plugin's does.
+
+Left out: masks (pictures that limit an effect to part of the map), whitecaps' frothiness and
+reflectiveness (which do nothing in the plugin unless frothiness is under 1), and lava doesn't light
+what is round it, as it doesn't in the engine.
+
 ## Scores along the way
 
 Scored with NVIDIA's FLIP (0 is identical) at 320 × 240 against the engine, up to the bumps in
@@ -270,6 +318,7 @@ little. Some 0.05 to 0.13 is the floor between two renders of the same scene at 
 ## Not done or not checked
 
 
+- The water effects' sidebar panel has been drawn only by a test, not seen in Blender's window.
 - Only run headless with Blender 5.3's Python module (`bpy` from PyPI): the zip installs as an
   extension and imports there. It has not been opened in Blender's interface, and not tried on
   Blender 4.2 itself.

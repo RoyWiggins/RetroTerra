@@ -291,31 +291,39 @@ class TERRAGEN_OT_cover_rebuild(bpy.types.Operator):
         return _made_by(context) is not None
 
     def execute(self, context):
-        coll, how = _made_by(context)
-        kind, props = how['kind'], dict(how['props'])
-        datas = [ob.data for ob in coll.objects if ob.data is not None]
-        for ob in list(coll.objects):
-            bpy.data.objects.remove(ob)
-        for data in datas:
-            try:
-                if data.users == 0:
-                    for attr in ('meshes', 'lights', 'cameras'):
-                        pool = getattr(bpy.data, attr)
-                        if pool.get(data.name) == data:
-                            pool.remove(data)
-            except ReferenceError:          # already gone with its object
-                pass
-        for c in list(bpy.data.collections):
-            if c.name.startswith(coll.name + ' sun lit'):
-                bpy.data.collections.remove(c)
-        bpy.data.collections.remove(coll)
-        if kind == 'landscape':
-            props['surface'] = 'CUSTOM'
-            bpy.ops.object.terragen_landscape_add(**props)
-        else:
-            props['custom_cover'] = True
-            bpy.ops.import_scene.terragen(**props)
-        return {'FINISHED'}
+        return rebuild(context, cover='CUSTOM')
+
+
+def rebuild(context, cover=None, water_effects=None):
+    """Make the selected landscape again with the settings it was made with, but for the sidebar's
+    ground cover (cover='CUSTOM') or water effects (water_effects='CUSTOM')."""
+    coll, how = _made_by(context)
+    kind, props = how['kind'], dict(how['props'])
+    datas = [ob.data for ob in coll.objects if ob.data is not None]
+    for ob in list(coll.objects):
+        bpy.data.objects.remove(ob)
+    for data in datas:
+        try:
+            if data.users == 0:
+                for attr in ('meshes', 'lights', 'cameras'):
+                    pool = getattr(bpy.data, attr)
+                    if pool.get(data.name) == data:
+                        pool.remove(data)
+        except ReferenceError:          # already gone with its object
+            pass
+    for c in list(bpy.data.collections):
+        if c.name.startswith(coll.name + ' sun lit'):
+            bpy.data.collections.remove(c)
+    bpy.data.collections.remove(coll)
+    if cover:
+        props.update({'surface': 'CUSTOM'} if kind == 'landscape' else {'custom_cover': True})
+    if water_effects:
+        props['water_effects'] = water_effects
+    if kind == 'landscape':
+        bpy.ops.object.terragen_landscape_add(**props)
+    else:
+        bpy.ops.import_scene.terragen(**props)
+    return {'FINISHED'}
 
 
 def _made_by(context):
