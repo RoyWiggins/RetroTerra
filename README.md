@@ -205,7 +205,10 @@ further down them the more snow there is. The trees carry a little less than the
 stand out dark against it: none until a twelfth of the ground around them is snow, and each
 layer's **Snow** (0.85 of the ground's share by default) scales it. The trees are made in code:
 spruce and fir are a thin trunk with 40 or so whorls of ragged, drooping boughs over a dark core,
-shaded darker towards the trunk, six shapes of each; dwarf pine is a low tangle of crooked stems.
+shaded darker towards the trunk; dwarf pine is a low tangle of crooked stems. There are 12 shapes
+of each, so trees standing alone do not share an outline: whorls of uneven size, gaps where boughs
+died back, one side shorter, some bare trunk, a build (a cone, a narrow spire, a low skirt of
+boughs under a thin crown, or tattered) and a top (a spike, broken, forked or bent).
 They are built to read at the distances these scenes are seen from; close up they are still
 faceted. They are lit by the scene's sun lamp (so they cast shadows, and the land takes the
 lamp's light too while there is foliage) and the engine's sky light, through the engine's haze.
@@ -228,8 +231,8 @@ Landscape**. Large and repeating terrains get no foliage yet.
 ![Snowy woods along a far shore](examples/renders/foliage_shore.jpg)
 
 The plants are instances, so they are cheap: on terrain 2 at 640 × 480 and 32 samples, render
-memory goes from 70 MB to 522 MB and the render takes about as long (39 s against 41 s); the
-landscape above renders in 36 s and 523 MB. Working out and scattering the foliage adds about
+memory goes from 70 MB to 527 MB and the render takes about as long (42 s against 41 s); the
+landscape above renders in 38 s and 528 MB. Working out and scattering the foliage adds about
 10 s to an import. Scenes without foliage render exactly as before.
 
 ## How close it is

@@ -44,6 +44,7 @@ DEFAULTS = [
 TRUNK = (0.10, 0.07, 0.045)
 SHARE_LO, SHARE_HI = 0.25, 0.75   # how much of the ground layer must show for no plants, and for all
 SNOW_WORDS = ('snow', 'ice', 'glacier')   # ground layers that count as snow for the snow on plants
+PLANT_SHAPES = 12        # trees of each kind, each with its own outline
 LEAN_DEG = 3.0            # plants lean up to this many degrees
 INNER_SHADE = 0.3          # the colour at the trunk, inside the crown, over the colour at the tips
 SNOW_COLOUR = (0.85, 0.86, 0.9)
@@ -285,32 +286,56 @@ def _frond(base, az, length, droop, width, rnd, segs=4):
 
 def conifer_mesh(kind, name, variant):
     """An alpine conifer 1 m tall: a thin trunk and whorls of ragged drooping boughs, shorter
-    towards the top, each tree a little different (gaps, a bent leader, uneven whorls)."""
+    towards the top.  Each tree has its own outline, since a tree standing alone is seen by it:
+    whorls of uneven size, gaps where branches died back, one side shorter (wind, a neighbour),
+    some bare trunk below, and its own build (a cone, a narrow spire, a low skirt of boughs
+    under a thin crown, or tattered) and top (a spike, broken, forked or bent)."""
     import random
     rnd = random.Random(variant * 104729 + 7)
     base, rad, nwh, nbr, droop0, droop1, ex = CONIFER_SHAPES.get(kind, CONIFER_SHAPES['CONIFER'])
-    rad *= 0.85 + 0.3 * rnd.random()
-    base *= 0.7 + 0.6 * rnd.random()
-    parts = [(*_cone(0.014, 0.003, 0.0, 0.97, 6, cap=False), 1, None)]
+    rad *= 0.8 + 0.4 * rnd.random()
+    build = rnd.choice(['cone', 'cone', 'spire', 'skirt', 'tattered'])
+    top = rnd.choice(['spike', 'spike', 'broken', 'fork', 'bent'])
+    base = base * (0.6 + 0.8 * rnd.random()) + (0.12 if build in ('spire', 'tattered') else 0.0)
+    crown_top = 0.985 if top != 'broken' else 0.78 + 0.12 * rnd.random()
+    side_dir, side_amt = rnd.random() * 2 * math.pi, 0.15 + 0.35 * rnd.random()
+    ph = [rnd.random() * 2 * math.pi for _ in range(3)]
+    gap_p = 0.18 if build == 'tattered' else 0.07
+
+    def width(t):
+        """the crown's radius at t (0 at its base, 1 at the top), before each whorl's own jitter"""
+        if build == 'spire':
+            w = 0.62 * (1.0 - t) ** 0.55
+        elif build == 'skirt':
+            w = (1.0 - t) ** ex * (0.65 + 0.9 * max(0.0, 0.18 - t) / 0.18)
+        else:
+            w = (1.0 - t) ** ex
+        # lumps up and down the tree: some stretches of boughs longer, some shorter
+        w *= 1.0 + 0.22 * math.sin(7.0 * t + ph[0]) + 0.14 * math.sin(15.0 * t + ph[1])
+        return rad * max(w, 0.0)
+
+    trunk_r = 0.016 + 0.006 * rnd.random()
+    parts = [(*_cone(trunk_r, 0.003, 0.0, crown_top if top == 'broken' else 0.97, 6, cap=False), 1, None)]
     parts[0] = (parts[0][0], parts[0][1], 1, [0.0] * len(parts[0][0]))
-    lean = (0.02 * (rnd.random() - 0.5), 0.02 * (rnd.random() - 0.5))
+    lean = (0.03 * (rnd.random() - 0.5), 0.03 * (rnd.random() - 0.5))
     # a dark ragged core inside the boughs, so the crown does not show the sky through it
     nc = 10
     for ci in range(nc):
         t0, t1 = ci / nc, (ci + 1.6) / nc
-        z0 = base + (0.97 - base) * t0
-        z1 = min(0.99, base + (0.97 - base) * t1)
-        rc = 0.6 * rad * (1.0 - t0) ** ex
+        z0 = base + (crown_top - base) * t0
+        z1 = min(crown_top + 0.01, base + (crown_top - base) * t1)
+        rc = 0.55 * width(t0)
         if rc < 0.006:
             break
         vs, fs = _skirt(rc, z0, z1, 10, rnd)
+        vs = [(x + lean[0] * t0, y + lean[1] * t0, z) for x, y, z in vs]
         parts.append((vs, fs, 0, [0.15] * (len(vs) - 2) + [0.3, 0.0]))
     for wi in range(nwh):
         t = (wi + 0.5 * rnd.random()) / nwh
-        z = base + (0.985 - base) * t
-        if rnd.random() < 0.05 and 0.2 < t < 0.8:
+        z = base + (crown_top - base) * t
+        if rnd.random() < gap_p and 0.12 < t < 0.85:
             continue                                   # a gap where a whorl died back
-        r = rad * (1.0 - t) ** ex * (0.75 + 0.5 * rnd.random())
+        r = width(t) * (0.7 + 0.6 * rnd.random())
         if r < 0.008:
             continue
         droop = droop0 + (droop1 - droop0) * t
@@ -319,13 +344,31 @@ def conifer_mesh(kind, name, variant):
         cx, cy = lean[0] * t, lean[1] * t
         for b in range(n):
             az = off + 2 * math.pi * (b + 0.35 * rnd.random()) / n
-            L = r * (0.85 + 0.45 * rnd.random())
+            if build == 'tattered' and rnd.random() < 0.25:
+                continue                               # a missing bough
+            side = 1.0 - side_amt * 0.5 * (1.0 + math.cos(az - side_dir))
+            L = r * side * (0.8 + 0.5 * rnd.random())
             vs, fs, dp = _frond((cx, cy, z), az, L, droop * (0.8 + 0.4 * rnd.random()), 0.55 * L + 0.008, rnd)
             parts.append((vs, fs, 0, dp))
-    # the leader
-    parts.append((*_skirt(0.012, 0.95, 1.0, 6, rnd), 0, None))
-    lp = parts[-1]
-    parts[-1] = (lp[0], lp[1], 0, [1.0] * len(lp[0]))
+    # the top
+    tx, ty = lean[0], lean[1]
+    if top == 'broken':
+        # a dead snag above the last boughs
+        vs, fs = _cone(0.006, 0.002, crown_top, crown_top + 0.06 + 0.05 * rnd.random(), 5)
+        parts.append((vs, fs, 1, [0.0] * len(vs)))
+    else:
+        leaders = [(0.0, 0.0)]
+        if top == 'fork':
+            a = rnd.random() * 2 * math.pi
+            leaders = [(0.035 * math.cos(a), 0.035 * math.sin(a)), (-0.03 * math.cos(a), -0.03 * math.sin(a))]
+        elif top == 'bent':
+            a = side_dir + math.pi
+            leaders = [(0.05 * math.cos(a), 0.05 * math.sin(a))]
+        for k, (lx, ly) in enumerate(leaders):
+            z0 = 0.9 - 0.04 * k
+            vs, fs = _skirt(0.02, z0, 1.0 - 0.06 * k, 6, rnd)
+            vs = [(x + tx + lx * (z - z0) / (1.0 - z0), y + ty + ly * (z - z0) / (1.0 - z0), z) for x, y, z in vs]
+            parts.append((vs, fs, 0, [1.0] * len(vs)))
     return _mesh_from(name, parts, smooth=False)
 
 
@@ -709,7 +752,7 @@ def grow(context, coll, ter, foliage, ground_layers, s, hz, camera=None, sun=Non
         leaves = plant_material('Terragen ' + name, tuple(_g(F, 'colour', (0.1, 0.2, 0.05))), s, hz,
                                 build.LAND_LIGHT_CAMERA_ONLY)
         pc = bpy.data.collections.new('Terragen plants: ' + name)
-        for v in range(6 if kind in ('CONIFER', 'FIR', 'DWARF_PINE') else (3 if kind != 'GRASS' else 2)):
+        for v in range(PLANT_SHAPES if kind in ('CONIFER', 'FIR', 'DWARF_PINE') else (3 if kind != 'GRASS' else 2)):
             me = plant_mesh(kind, '%s %d' % (name, v), v)
             me.materials.append(leaves)
             me.materials.append(trunk)
