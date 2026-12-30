@@ -66,6 +66,23 @@ class ChunkTests(unittest.TestCase):
         self.assertAlmostEqual(d['ATLI']['SUN ']['HEAD'], 123.0)
         self.assertAlmostEqual(d['WATR']['LEVL'], -7.0)
 
+    def test_world_plugin_effects(self):
+        def item(tag, kind, data):
+            return tag + kind + struct.pack('>I', len(data)) + data
+        settings = (b'BINA' + item(b'BRDE', b'floa', struct.pack('>d', 2.5)) + item(b'PAT ', b'inte', struct.pack('>i', 1))
+                    + item(b'MASK', b'bool', b'\0') + item(b'FWAV', b'bool', b'\1')
+                    + item(b'SCOL', b'colr', struct.pack('>3H', 256, 128, 0)))
+        surf = chunk('EFID', chunk('NAME', b'WW - Sorta Surf\0') + chunk('FILE', b'WaterWorks.tgp\0') + chunk('SETT', settings))
+        other = chunk('EFID', chunk('NAME', b'Some Other Effect\0'))
+        cut = chunk('EFID', chunk('NAME', b'Cut short\0') + chunk('SETT', settings[:38]))
+        water = chunk('LEVL', struct.pack('<f', -7.0)) + chunk('PEFL', surf + other + cut) + chunk('WLEN', struct.pack('<f', 0.5))
+        d = formats.read_chunks(b'TERRAGENWORLD2  ' + chunk('WATR', water))['WATR']
+        self.assertAlmostEqual(d['WLEN'], 0.5)
+        self.assertEqual([e['name'] for e in d['PEFL']], ['WW - Sorta Surf', 'Some Other Effect', 'Cut short'])
+        self.assertEqual(d['PEFL'][0]['settings'], {'BRDE': 2.5, 'PAT ': 1, 'MASK': False, 'FWAV': True, 'SCOL': (1.0, 0.5, 0.0)})
+        self.assertEqual(d['PEFL'][1]['settings'], {})
+        self.assertEqual(d['PEFL'][2]['settings'], {'BRDE': 2.5})
+
     def test_shipped_atmospheres(self):
         files = sorted(glob.glob(os.path.join(DIST, '*.atm')))
         self.assertTrue(files)

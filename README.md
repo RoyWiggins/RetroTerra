@@ -96,7 +96,7 @@ the only one of its kind (`.ter`, `.srf`, `.tgw`, `.atm`). Each can also be name
 |---|---|
 | `.ter` terrain | a mesh in metres (grid spacing and height scale from the file), with a `tg_roughness` attribute |
 | `.srf` surface | a node material: each layer's colour where its altitude and slope limits and coverage noise put it, children inside parents, bumps scaled by the terrain's roughness |
-| `.tgw` world | the camera (position, target, bank, zoom), the water plane, the sun's direction, image size and exposure |
+| `.tgw` world | the camera (position, target, bank, zoom), the water plane and any WaterWorks effects on it, the sun's direction, image size and exposure |
 | `.atm` atmosphere | the sun's colour and strength, the sky colours, the glow round the sun, the distance haze and the cloud layer |
 
 Options: a coarser mesh (*Step*), smooth shading, layer edge softness, bump strength, water on,
@@ -187,7 +187,7 @@ python examples/make_video.py frames cover_sweep.mp4 --plain 10
 
 ### Moving water
 
-The sidebar's **Water** panel (N, Terragen tab) sets the waves moving: tick **Animate water**,
+The sidebar's **Moving Water** panel (N, Terragen tab) sets the waves moving: tick **Animate water**,
 and the frames of an animation show them running before the wind. Terragen 0.9's water is still
 (its waves are a fixed sum of noise, with no time in them), so this is new rather than ported:
 each of the waves' octaves drifts at the speed of real deep-water waves of its length (long swells
@@ -257,6 +257,21 @@ The plants are instances, so they are cheap: on terrain 2 at 640 × 480 and 32 s
 memory goes from 70 MB to 527 MB and the render takes about as long (42 s against 41 s); the
 landscape above renders in 38 s and 528 MB. Working out and scattering the foliage adds about
 10 s to an import. Scenes without foliage render exactly as before.
+
+### Water effects
+
+![Surf in waves, ice and lava in the same cove, the engine with WaterWorks above and Blender below](examples/renders/water_effects.jpg)
+
+*Above: the Terragen engine with the WaterWorks plugin. Below: the same world files in Blender.*
+
+**Surf**, **surf in waves**, **whitecaps**, **ice shelf**, **lava** and **ripples**, like those of WaterWorks, Jo
+Meder's plugin for Terragen. A world file saved with them brings them along with its settings. For
+your own, turn them on in the sidebar's **Water Effects** panel (N, Terragen tab), then pick **Your
+own** as the Water effects in Add > Terragen Landscape or the importer, or press the panel's
+**Rebuild Landscape**. Without any, the water is as it was.
+
+They are this add-on's own shaders, not the plugin's code: the amount and look of the foam match the
+plugin's, but each patch lies somewhere else. [NOTES.md](NOTES.md#water-effects) has the comparison.
 
 ## How close it is
 

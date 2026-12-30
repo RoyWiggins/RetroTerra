@@ -8,7 +8,7 @@ the surface changes shape as it goes rather than sliding as one pattern.  With A
 default) or at Speed 0 the water is exactly the engine's.  It does not loop: the noise's lattice
 repeats only after hundreds of wave sizes, so no short period brings every octave back at once.
 
-The Water panel in the sidebar (Terragen tab) sets Animate, Speed and the wind's heading; they
+The Moving Water panel in the sidebar (Terragen tab) sets Animate, Speed and the wind's heading; they
 change every water material of the file at once, and time is the frame over the scene's frame
 rate.
 """
@@ -34,7 +34,7 @@ def drift_nodes(G, wave_size):
     sp = G.node('ShaderNodeValue'); sp.label = 'tg water speed'
     hd = G.node('ShaderNodeValue'); hd.label = 'tg water heading'
     sc = bpy.context.scene if bpy.context else None
-    wa = getattr(sc, 'terragen_water', None) if sc else None
+    wa = getattr(sc, 'terragen_water_motion', None) if sc else None
     sp.outputs[0].default_value = float(wa.speed) if wa is not None and wa.animate else 0.0
     hd.outputs[0].default_value = float(wa.heading) if wa is not None else 225.0
     st = G.math('MULTIPLY', t.outputs[0], sp.outputs[0])
@@ -86,7 +86,7 @@ def _update(self, context):
             m.node_tree.update_tag()
 
 
-class TerragenWater(bpy.types.PropertyGroup):
+class TerragenWaterMotion(bpy.types.PropertyGroup):
     animate: BoolProperty(name='Animate water', default=False, update=_update,
                           description='Set the waves moving over the frames (off: the still water of Terragen)')
     speed: FloatProperty(name='Speed', default=1.0, min=0.0, soft_max=4.0, update=_update,
@@ -95,14 +95,14 @@ class TerragenWater(bpy.types.PropertyGroup):
                            description='The direction the waves run, degrees (0 east, 90 north)')
 
 
-class VIEW3D_PT_terragen_water(bpy.types.Panel):
+class VIEW3D_PT_terragen_water_motion(bpy.types.Panel):
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = 'Terragen'
-    bl_label = 'Water'
+    bl_label = 'Moving Water'
 
     def draw(self, context):
-        wa = context.scene.terragen_water
+        wa = context.scene.terragen_water_motion
         lay = self.layout
         lay.use_property_split = True
         lay.prop(wa, 'animate')
@@ -110,16 +110,16 @@ class VIEW3D_PT_terragen_water(bpy.types.Panel):
         col.prop(wa, 'speed'); col.prop(wa, 'heading')
 
 
-CLASSES = (TerragenWater, VIEW3D_PT_terragen_water)
+CLASSES = (TerragenWaterMotion, VIEW3D_PT_terragen_water_motion)
 
 
 def register():
     for c in CLASSES:
         bpy.utils.register_class(c)
-    bpy.types.Scene.terragen_water = bpy.props.PointerProperty(type=TerragenWater)
+    bpy.types.Scene.terragen_water_motion = bpy.props.PointerProperty(type=TerragenWaterMotion)
 
 
 def unregister():
-    del bpy.types.Scene.terragen_water
+    del bpy.types.Scene.terragen_water_motion
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)
