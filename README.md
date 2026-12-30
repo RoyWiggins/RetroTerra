@@ -199,9 +199,11 @@ scatter that many plants per 100 m² over the terrain.
 
 ![Terrain 2 imported without foliage and with it](examples/renders/foliage_t2a.jpg)
 
-Snow lies on the trees as it lies on the ground around them: the ground layers named snow, ice or
-glacier give each tree its share, and the snow settles on the upper sides of its boughs, further
-down them the more snow there is (each layer's **Snow** scales it). The trees are made in code:
+Snow lies on the trees by the snow on the ground around them: the ground layers named snow, ice
+or glacier give each tree its share, and the snow settles on the upper sides of its boughs,
+further down them the more snow there is. The trees carry a little less than the land, so they
+stand out dark against it: none until a twelfth of the ground around them is snow, and each
+layer's **Snow** (0.85 of the ground's share by default) scales it. The trees are made in code:
 spruce and fir are a thin trunk with 40 or so whorls of ragged, drooping boughs over a dark core,
 shaded darker towards the trunk, six shapes of each; dwarf pine is a low tangle of crooked stems.
 They are built to read at the distances these scenes are seen from; close up they are still
@@ -226,7 +228,7 @@ Landscape**. Large and repeating terrains get no foliage yet.
 ![Snowy woods along a far shore](examples/renders/foliage_shore.jpg)
 
 The plants are instances, so they are cheap: on terrain 2 at 640 × 480 and 32 samples, render
-memory goes from 70 MB to 522 MB and the render takes about as long (40 s against 41 s); the
+memory goes from 70 MB to 522 MB and the render takes about as long (39 s against 41 s); the
 landscape above renders in 36 s and 523 MB. Working out and scattering the foliage adds about
 10 s to an import. Scenes without foliage render exactly as before.
 

@@ -31,15 +31,15 @@ KINDS = [('CONIFER', 'Spruce', 'An alpine spruce: whorls of drooping boughs on a
 DEFAULTS = [
     dict(name='Spruce', kind='CONIFER', density=3.0, height=20.0, height_var=0.4, coverage=0.6, variation=1.0,
          origin=(1234.0, 5678.0, 0.0), grows_on='grass', max_distance=0.0, colour=(0.026, 0.045, 0.034),
-         slope_max_on=True, slope_max=1.3, slope_fuzz_max=0.2, snow=1.0),
+         slope_max_on=True, slope_max=1.3, slope_fuzz_max=0.2, snow=0.85),
     dict(name='Fir', kind='FIR', density=1.5, height=15.0, height_var=0.35, coverage=0.5,
          variation=1.0, origin=(8765.0, 4321.0, 0.0), grows_on='grass', max_distance=0.0, colour=(0.030, 0.050, 0.042),
-         slope_max_on=True, slope_max=1.1, slope_fuzz_max=0.15, snow=1.0),
+         slope_max_on=True, slope_max=1.1, slope_fuzz_max=0.15, snow=0.85),
     dict(name='Dwarf pine', kind='DWARF_PINE', density=5.0, height=1.5, height_var=0.4, coverage=0.6, variation=1.0,
          origin=(3141.0, 2718.0, 0.0), grows_on='grass', max_distance=1200.0, colour=(0.035, 0.058, 0.030),
-         slope_max_on=True, slope_max=1.6, slope_fuzz_max=0.2, snow=1.0),
+         slope_max_on=True, slope_max=1.6, slope_fuzz_max=0.2, snow=0.85),
     dict(name='Grass tufts', kind='GRASS', density=250.0, height=0.4, height_var=0.4, coverage=0.75, variation=1.0,
-         origin=(1618.0, 1414.0, 0.0), grows_on='grass', max_distance=70.0, colour=(0.10, 0.13, 0.05), snow=0.5),
+         origin=(1618.0, 1414.0, 0.0), grows_on='grass', max_distance=70.0, colour=(0.10, 0.13, 0.05), snow=0.45),
 ]
 TRUNK = (0.10, 0.07, 0.045)
 SHARE_LO, SHARE_HI = 0.25, 0.75   # how much of the ground layer must show for no plants, and for all
@@ -48,7 +48,8 @@ LEAN_DEG = 3.0            # plants lean up to this many degrees
 INNER_SHADE = 0.3          # the colour at the trunk, inside the crown, over the colour at the tips
 SNOW_COLOUR = (0.85, 0.86, 0.9)
 SNOW_THRESHOLD = (1.3, 0.8)   # the upward tilt a bough's face needs for snow, with no snow on the ground and with all snow
-SNOW_MAX = 0.8                 # at most this share of an upturned face is snow, so some dark always shows
+SNOW_MAX = 0.65                 # at most this share of an upturned face is snow, so some dark always shows
+SNOW_START = 0.08              # the share of snow on the ground below which the plants carry none
 SNOW_NOISE = 0.9               # how patchy the snow on the boughs is
 COLOUR_VAR = 0.25          # each plant's leaf colour varies by up to this share
 
@@ -505,7 +506,9 @@ def plant_material(name, colour, s, hz, light_camera_only=True, snow=True):
         # on the outer boughs, not in the dark core
         xd = T.math('DIVIDE', T.math('SUBTRACT', _out(dep, 'Fac'), 0.35), 0.35, clamp=True)
         msk = T.math('MULTIPLY', msk, T.math('MULTIPLY', T.math('MULTIPLY', xd, xd), T.math('SUBTRACT', 3.0, T.math('MULTIPLY', xd, 2.0))))
-        msk = T.math('MULTIPLY', msk, T.math('MINIMUM', T.math('MULTIPLY', amt, 2.0), SNOW_MAX))
+        # less than lies on the ground around it, for contrast: none until a twelfth of the ground
+        # shows snow, then rising to at most SNOW_MAX of each upturned face
+        msk = T.math('MULTIPLY', msk, T.math('MULTIPLY', T.math('DIVIDE', T.math('SUBTRACT', amt, SNOW_START), 1.0 - SNOW_START, clamp=True), SNOW_MAX))
         colour_s = T.mix_rgb(msk, colour_s, SNOW_COLOUR)
     HZ = build._haze_nodes(T, hz) if hz and hz.get('engine') else None
     if HZ:
@@ -814,7 +817,7 @@ class TerragenFoliageLayer(bpy.types.PropertyGroup):
                                 description='Only within this distance of the camera, metres (0: everywhere)')
     colour: FloatVectorProperty(name='Colour', subtype='COLOR', size=3, min=0.0, max=1.0, default=(0.08, 0.15, 0.05),
                                 update=_live_colour)
-    snow: FloatProperty(name='Snow', default=1.0, min=0.0, soft_max=2.0, update=_live_mod('snow', 'Snow'),
+    snow: FloatProperty(name='Snow', default=0.85, min=0.0, soft_max=2.0, update=_live_mod('snow', 'Snow'),
                         description='How much of the snow on the ground around a plant lies on it '
                                     '(from the ground cover layers named snow, ice or glacier)')
     grows_on: StringProperty(name='Grows on', default='grass', update=_live_rule,
