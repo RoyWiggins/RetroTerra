@@ -6,8 +6,8 @@ NVIDIA's FLIP (lower is closer; pip install flip-evaluator pillow numpy, plus bp
 
 Each scene is in tests/scenes/VIEW: VIEW.ter and VIEW.tgw (the terrain and the world file), the
 surface map and atmosphere it uses, and engine.png, the engine's 640 x 480 render of it.  Blender
-renders at W x H (320 x 240 by default) with SPP samples (16), through blender_smoke.py; the
-engine's render is shrunk to the same size (Lanczos) to score.  With MASK=1 the area the engine
+renders at RW x RH (4 W x 4 H unless set) with SPP samples (2), through blender_smoke.py, and is
+shrunk to W x H (320 x 240 by default) as the engine's render is (Lanczos) to score.  With MASK=1 the area the engine
 leaves black past the terrain's edge is left out of the score.
 
 Writes to OUT (tests/out by default): VIEW/blender_TAG.png, VIEW/panel_TAG.png (engine, Blender,
@@ -31,7 +31,12 @@ SCENES = os.path.join(HERE, 'scenes')
 SMOKE = os.path.join(HERE, 'blender_smoke.py')
 OUT = os.environ.get('OUT', os.path.join(HERE, 'out'))
 PY = shlex.split(os.environ.get('PY', shlex.quote(sys.executable)))
-W, H, SPP = int(os.environ.get('W', 320)), int(os.environ.get('H', 240)), os.environ.get('SPP', '16')
+W, H, SPP = int(os.environ.get('W', 320)), int(os.environ.get('H', 240)), os.environ.get('SPP', '2')
+# the size Blender renders at before it is shrunk to W x H like the engine's: four times across by
+# default, twice the engine's own 640 x 480, where the add-on samples each pixel at one point and
+# tones it alone, as the engine does.  Rendered at W x H instead, each pixel's snow and grass are
+# averaged before the tone curve, which comes out brighter (t2a's near slope 3 levels, cu4 8).
+RW, RH = int(os.environ.get('RW', 4 * W)), int(os.environ.get('RH', 4 * H))
 
 
 def listed(name):
@@ -50,11 +55,13 @@ def main():
         os.makedirs(d, exist_ok=True)
         out = os.path.join(d, 'blender_%s.png' % tag)
         cmd = (PY + [SMOKE, '--'] if 'blender' in os.path.basename(PY[0]) else PY + [SMOKE])
-        r = subprocess.run(cmd + [os.path.join(src, n + '.tgw'), out, str(W), str(H), SPP],
+        r = subprocess.run(cmd + [os.path.join(src, n + '.tgw'), out, str(RW), str(RH), SPP],
                            capture_output=True, text=True)
         if r.returncode or not os.path.exists(out):
             print(n, 'FAILED', r.stdout[-800:], r.stderr[-1500:])
             continue
+        if (RW, RH) != (W, H):
+            Image.open(out).convert('RGB').resize((W, H), Image.LANCZOS).save(out)
         eng = Image.open(os.path.join(src, 'engine.png')).convert('RGB').resize((W, H), Image.LANCZOS)
         ref = os.path.join(d, 'engine_%d.png' % W)
         eng.save(ref)

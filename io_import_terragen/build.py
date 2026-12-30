@@ -89,6 +89,7 @@ SHADER_SUN_K = 1.0                  # the shader's sun on the land, over the lam
 LAND_LIGHT_CAMERA_ONLY = True       # the land's sky light and shader sun light nothing else (no land-to-land light)
 BUMP_FBM_OCTAVES = 12               # octaves of the noise sum that varies each layer's bump strength
 FINE_W = 0.9                        # share of the coverage noise's spread that changes cube to cube
+CELL_JITTER = True                  # each shading cube looked up at a random point inside it, as the engine's (cell_jitter)
 TWO_PASS = True                     # surface_shade's second, finer coverage test (breaks up snow edges)
 ENGINE_GRAD = True                  # slope as the engine's shade_point measures it, from a height texture
 COV_OCTAVES = False                 # the coverage noise's octaves follow the footprint, as the engine's (scored worse so far)
@@ -504,6 +505,20 @@ def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, h
         T.link(v1.outputs[0], v2.inputs[0])
         v3 = T.node('ShaderNodeVectorMath', (-800, 500), operation='ADD')
         T.link(v2.outputs[0], v3.inputs[0]); v3.inputs[1].default_value = (0.5, 0.5, 0.5)
+        if CELL_JITTER:
+            # the engine shades each micropolygon at a random point inside it (cell_jitter,
+            # 0x1001eb50: (hash + 0.5) * fp across and along), not its centre, so the finest
+            # octaves of the cover noise differ from one cube to the next: snow on grass comes
+            # out as single specks, not clumps
+            wj = T.node('ShaderNodeTexWhiteNoise', (-1000, 700))
+            wj.noise_dimensions = '3D'
+            T.link(v2.outputs[0], wj.inputs['Vector'])
+            jsep = T.node('ShaderNodeSeparateColor', (-900, 700))
+            T.link(_sock(wj.outputs, 'Color'), jsep.inputs[0])
+            jv = T.node('ShaderNodeCombineXYZ', (-850, 700))
+            T.link(jsep.outputs[0], jv.inputs[0]); T.link(jsep.outputs[1], jv.inputs[1])
+            jv.inputs[2].default_value = 0.5
+            T.link(jv.outputs[0], v3.inputs[1])
         v4 = T.node('ShaderNodeVectorMath', (-600, 500), operation='SCALE')
         T.link(v3.outputs[0], v4.inputs[0]); T.link(cs, _sock(v4.inputs, 'Scale'))
         cell = v4.outputs[0]
