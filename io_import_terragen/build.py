@@ -89,6 +89,8 @@ SHADER_SUN_K = 1.0                  # the shader's sun on the land, over the lam
 LAND_LIGHT_CAMERA_ONLY = True       # the land's sky light and shader sun light nothing else (no land-to-land light)
 BUMP_FBM_OCTAVES = 12               # octaves of the noise sum that varies each layer's bump strength
 FINE_W = 0.9                        # share of the coverage noise's spread that changes cube to cube
+FOLIAGE_SHADOWS = True              # with foliage, the terrain is lit by the sun lamp so the plants cast shadows on it
+CELL_JITTER = True                  # each shading cube looked up at a random point inside it, as the engine's (cell_jitter)
 TWO_PASS = True                     # surface_shade's second, finer coverage test (breaks up snow edges)
 ENGINE_GRAD = True                  # slope as the engine's shade_point measures it, from a height texture
 COV_OCTAVES = False                 # the coverage noise's octaves follow the footprint, as the engine's (scored worse so far)
@@ -496,7 +498,7 @@ def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, h
     fp = None
     if pixel_angle:
         camd = T.node('ShaderNodeCameraData', (-1800, 500))
-        fp = T.math('MULTIPLY', _sock(camd.outputs, 'View Distance'), pixel_angle * CELL_PIXELS / scale)
+        fp = _pixel_mul(T, _sock(camd.outputs, 'View Distance'), pixel_angle, CELL_PIXELS / scale)
         cs = T.math('POWER', 2.0, T.math('FLOOR', T.math('LOGARITHM', T.math('MAXIMUM', fp, 1e-3), 2.0)))
         v1 = T.node('ShaderNodeVectorMath', (-1200, 500), operation='SCALE')
         T.link(grid3.outputs[0], v1.inputs[0]); T.link(T.math('DIVIDE', 1.0, cs), _sock(v1.inputs, 'Scale'))
@@ -504,6 +506,20 @@ def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, h
         T.link(v1.outputs[0], v2.inputs[0])
         v3 = T.node('ShaderNodeVectorMath', (-800, 500), operation='ADD')
         T.link(v2.outputs[0], v3.inputs[0]); v3.inputs[1].default_value = (0.5, 0.5, 0.5)
+        if CELL_JITTER:
+            # the engine shades each micropolygon at a random point inside it (cell_jitter,
+            # 0x1001eb50: (hash + 0.5) * fp across and along), not its centre, so the finest
+            # octaves of the cover noise differ from one cube to the next: snow on grass comes
+            # out as single specks, not clumps
+            wj = T.node('ShaderNodeTexWhiteNoise', (-1000, 700))
+            wj.noise_dimensions = '3D'
+            T.link(v2.outputs[0], wj.inputs['Vector'])
+            jsep = T.node('ShaderNodeSeparateColor', (-900, 700))
+            T.link(_sock(wj.outputs, 'Color'), jsep.inputs[0])
+            jv = T.node('ShaderNodeCombineXYZ', (-850, 700))
+            T.link(jsep.outputs[0], jv.inputs[0]); T.link(jsep.outputs[1], jv.inputs[1])
+            jv.inputs[2].default_value = 0.5
+            T.link(jv.outputs[0], v3.inputs[1])
         v4 = T.node('ShaderNodeVectorMath', (-600, 500), operation='SCALE')
         T.link(v3.outputs[0], v4.inputs[0]); T.link(cs, _sock(v4.inputs, 'Scale'))
         cell = v4.outputs[0]
@@ -1167,6 +1183,17 @@ def _stepped_depth(m, d, hc, s, hh):
 STEP_LEN = 64.0
 
 
+def _pixel_mul(T, dist, pixel_angle, k):
+    """dist times the angle one pixel spans times k: a node labelled 'tg pixel angle' that
+    keeps k, so that a change of projection (panorama.py) can set the pixel's angle again."""
+    out = T.math('MULTIPLY', dist, pixel_angle * k)
+    n = out.node
+    n.label = 'tg pixel angle'
+    n['tg_k'] = float(k)
+    n['tg_pixel_angle'] = float(pixel_angle)
+    return out
+
+
 def _ray_distance(T):
     """How far the ray that reached the point came: from the camera, or (HAZE_RAY) from the
     water it was reflected off."""
@@ -1410,15 +1437,22 @@ def _wave_gradient_image():
 def _engine_waves_group(T, name, x, y, lim):
     """The engine's wave_noise at (x, y) in wave sizes, octaves while 1.7^k <= lim, as nodes in a
     group of their own: Perlin's noise on the plane z = 0 from the engine's gradient table (one
-    lattice cell: four gradients, s-curves t^2 (3 - 2 t))."""
+    lattice cell: four gradients, s-curves t^2 (3 - 2 t)).  With the water animated (the
+    sidebar's Moving Water panel, water_anim.py), each octave drifts at the speed of deep-water waves of
+    its length, in a direction of its own near the wind's; at speed 0 the waves are the engine's."""
     import numpy as np
     G = T.group(name, [('x', 'FLOAT', x), ('y', 'FLOAT', y), ('lim', 'FLOAT', lim)])
     img = _wave_gradient_image()
+    from . import water_anim
+    drift = water_anim.drift_nodes(G, _WAVE.get('size', 1.0))
     waves = None
     f = np.float32(1.0)
     for k in range(WATER_OCTAVES):
         fk = float(f)
         xf, yf = G.math('MULTIPLY', G.inp['x'], fk), G.math('MULTIPLY', G.inp['y'], fk)
+        if drift is not None:
+            dx, dy = drift(k, fk)
+            xf, yf = G.math('ADD', xf, dx), G.math('ADD', yf, dy)
         bx, by = G.math('FLOOR', xf), G.math('FLOOR', yf)
         fx, fy = G.math('SUBTRACT', xf, bx), G.math('SUBTRACT', yf, by)
 
@@ -1449,6 +1483,7 @@ def _engine_waves_group(T, name, x, y, lim):
     return G.finish([('waves', waves)])['waves']
 
 
+_WAVE = {}                    # the water being built: its wave size, metres
 _TILE = None                  # while a tiling scene is built: the terrain's period (cells across, x and y)
 TILE_SHADOW_PAD = 1024        # tiling: grid points of the terrain padded round itself for the shadow maps
 
@@ -1525,6 +1560,7 @@ def build_water(name, terrain, s, collection, haze=None, pixel_angle=None, horiz
     wcol = tuple(s['water_colour'])
     ws = max(s['wave_size'], 1e-3)
     amp = s['wave_amp']
+    _WAVE['size'] = ws                   # for the waves' drift when animated (water_anim.py)
     tc = T.node('ShaderNodeTexCoord', (-1600, 0))
     sep = T.node('ShaderNodeSeparateXYZ', (-1400, 0))
     T.link(tc.outputs['Object'], sep.inputs[0])
@@ -1566,7 +1602,7 @@ def build_water(name, terrain, s, collection, haze=None, pixel_angle=None, horiz
         # a step d along x and y (water_sample, quad_normal), the waves going down to half that
         # step: lim = max(2 ws / d, 1)
         cam = T.node('ShaderNodeCameraData', (-1600, -300))
-        fp = T.math('MULTIPLY', _sock(cam.outputs, 'View Distance'), pixel_angle * CELL_PIXELS * WATER_FACET_K / terrain.scale)
+        fp = _pixel_mul(T, _sock(cam.outputs, 'View Distance'), pixel_angle, CELL_PIXELS * WATER_FACET_K / terrain.scale)
         cs = T.math('MULTIPLY', T.math('POWER', 2.0, T.math('FLOOR', T.math('LOGARITHM', T.math('MAXIMUM', fp, 1e-4), 2.0))), terrain.scale / ws)
         x0 = T.math('MULTIPLY', T.math('FLOOR', T.math('DIVIDE', u, cs)), cs)
         y0 = T.math('MULTIPLY', T.math('FLOOR', T.math('DIVIDE', v, cs)), cs)
@@ -1626,7 +1662,7 @@ def build_water(name, terrain, s, collection, haze=None, pixel_angle=None, horiz
         lvl = None
         if pixel_angle:
             cam = T.node('ShaderNodeCameraData', (-1600, -300))
-            size = T.math('MAXIMUM', T.math('MULTIPLY', _sock(cam.outputs, 'View Distance'), pixel_angle * WATER_DETAIL), 1e-4)
+            size = T.math('MAXIMUM', _pixel_mul(T, _sock(cam.outputs, 'View Distance'), pixel_angle, WATER_DETAIL), 1e-4)
             lvl = T.math('DIVIDE', T.math('LOGARITHM', T.math('DIVIDE', 2.0 * ws, size), 1.7), 1.0)
         if WATER_NOISE == 'engine':
             lim = T.math('POWER', 1.7, T.math('ADD', lvl, 0.5)) if lvl is not None else 1e9
@@ -2007,7 +2043,7 @@ def build_clouds(name, terrain, s, collection, haze=None, pixel_angle=None):
         if pixel_angle:
             # the turbulence goes down to the engine's cloud polygon there (its limit is 1 / size)
             camd = T.node('ShaderNodeCameraData')
-            fp = T.math('MAXIMUM', T.math('MULTIPLY', _sock(camd.outputs, 'View Distance'), pixel_angle * CLOUD_QUAD_K / (scale * cell)), 1e-6)
+            fp = T.math('MAXIMUM', _pixel_mul(T, _sock(camd.outputs, 'View Distance'), pixel_angle, CLOUD_QUAD_K / (scale * cell)), 1e-6)
             lim = T.math('POWER', 2.0, T.math('MULTIPLY', T.math('FLOOR', T.math('LOGARITHM', fp, 2.0)), -1.0))
     den = density(u, v, lim=lim)
     inside = T.math('MULTIPLY', T.math('MULTIPLY', T.math('GREATER_THAN', u, 0.0), T.math('GREATER_THAN', v, 0.0)),
@@ -2722,7 +2758,7 @@ def render_settings(scene, s):
 def import_scene(context, terrain, layers=None, world=None, atmosphere=None, name='Terragen',
                  step=1, smooth=True, material=True, water='AUTO', sun=True, sky='TERRAGEN',
                  camera=True, settings=True, edge=1.0, bump_strength=1.0, haze=True, clouds='AUTO',
-                 large=False, horizon_water=False, tiles=0, effects=None):
+                 large=False, horizon_water=False, tiles=0, effects=None, foliage=None):
     """Adds the scene to a new collection and returns it.  water: 'AUTO' (when the world has a
     water level, or the terrain dips below the default one), 'ON' or 'OFF'.  large: the terrain as
     a coarse flat mesh that Cycles dices to about a pixel and the material lifts to the heights
@@ -2730,20 +2766,23 @@ def import_scene(context, terrain, layers=None, world=None, atmosphere=None, nam
     horizon_water: the water reaches the horizon instead of ending with the terrain.  tiles: the
     terrain repeats this many times further out on every side (the generator's subdivide and
     displace terrains join seamlessly; others show a seam), as a large terrain.  effects: what is on
-    the water, as water_effects.from_world gives it (None: what the world file has)."""
+    the water, as water_effects.from_world gives it (None: what the world file has).  foliage:
+    foliage layers (foliage.DEFAULTS or the panel's) to scatter over the terrain, or None."""
     global _TILE
     if tiles > 0:
         large = True
         _TILE = (terrain.w - 1, terrain.h - 1)
     try:
         return _import_scene(context, terrain, layers, world, atmosphere, name, step, smooth, material, water, sun, sky,
-                             camera, settings, edge, bump_strength, haze, clouds, large, horizon_water, tiles, effects)
+                             camera, settings, edge, bump_strength, haze, clouds, large, horizon_water, tiles, effects,
+                             foliage)
     finally:
         _TILE = None
 
 
 def _import_scene(context, terrain, layers, world, atmosphere, name, step, smooth, material, water, sun, sky,
-                  camera, settings, edge, bump_strength, haze, clouds, large, horizon_water, tiles, effects):
+                  camera, settings, edge, bump_strength, haze, clouds, large, horizon_water, tiles, effects,
+                  foliage=None):
     if effects is None:
         effects = water_effects.from_world(world)[0]
     s = formats.scene_settings(terrain, world, atmosphere)
@@ -2768,11 +2807,17 @@ def _import_scene(context, terrain, layers, world, atmosphere, name, step, smoot
         mod.use_adaptive_subdivision = True
         mod.adaptive_pixel_size = LARGE_PIXEL
     ter['terragen_scale'] = terrain.scale
+    ter['terragen_tsize'] = float(max(terrain.w, terrain.h) - 1)
+    ter['terragen_step'] = step
+    if foliage and (large or tiles > 0):
+        print('Terragen: foliage is not made for large or repeating terrains yet')
+        foliage = None
+    # with foliage the terrain takes the sun lamp's light, so that the plants shade it
+    shader_sun = ANALYTIC_SUN and ANALYTIC_AMBIENT and sun and sky == 'TERRAGEN' and not (foliage and FOLIAGE_SHADOWS)
     if material:
         mat = build_surface_material(name + ' surface', layers or default_layers(), terrain, edge, bump_strength, hz,
                                      2.0 / (max(s['zoom'], 1e-3) * max(s['image'][0], 1)), s if sky == 'TERRAGEN' else None,
-                                     sun_in_shader=ANALYTIC_SUN and ANALYTIC_AMBIENT and sun and sky == 'TERRAGEN',
-                                     large=large)
+                                     sun_in_shader=shader_sun, large=large)
         me.materials.append(mat)
     made = {'terrain': ter}
     lo = min(float(v) for v in terrain.heights)
@@ -2786,7 +2831,7 @@ def _import_scene(context, terrain, layers, world, atmosphere, name, step, smoot
     sun_ob = None
     if sun:
         sun_ob = made['sun'] = build_sun(name + ' sun', s, coll, terrain)
-        if material and ANALYTIC_SUN and ANALYTIC_AMBIENT and sky == 'TERRAGEN':
+        if material and shader_sun:
             # the terrain's shader has the sun already (sun_light): leave it out of the lamp's light
             rc = bpy.data.collections.new(name + ' sun lit')
             rc.objects.link(ter)
@@ -2799,4 +2844,14 @@ def _import_scene(context, terrain, layers, world, atmosphere, name, step, smoot
         context.scene.camera = made['camera']
     if settings:
         render_settings(context.scene, s)
+    if foliage:
+        import json
+        from . import foliage as fol
+        used = layers or default_layers()
+        ground = [dict(name=L.name, parent=L.parent, coverage=L.coverage, variation=L.variation,
+                       origin=tuple(L.origin), alt=tuple(L.alt) if L.alt else None,
+                       slope=tuple(L.slope) if L.slope else None) for L in used]
+        ter['terragen_layers_json'] = json.dumps(ground)
+        made['foliage'] = fol.grow(context, coll, ter, foliage, ground, s, hz, camera=made.get('camera'),
+                                   sun=sun_ob)
     return made

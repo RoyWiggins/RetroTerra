@@ -185,6 +185,79 @@ python examples/sweep_cover.py frames 720 405 24 32
 python examples/make_video.py frames cover_sweep.mp4 --plain 10
 ```
 
+### Moving water
+
+The sidebar's **Moving Water** panel (N, Terragen tab) sets the waves moving: tick **Animate water**,
+and the frames of an animation show them running before the wind. Terragen 0.9's water is still
+(its waves are a fixed sum of noise, with no time in them), so this is new rather than ported:
+each of the waves' octaves drifts at the speed of real deep-water waves of its length (long swells
+faster than short ripples) times **Speed** (1 by default), each in its own direction within 45
+degrees of the **Wind heading** (the way the waves run, in degrees from east: 225 by default,
+toward the south-west). As the octaves move
+apart the surface changes shape as it goes instead of sliding as one pattern. Unticked, the water
+renders exactly as before. The animation does not loop.
+
+### Panoramas
+
+The sidebar's **View** panel (N, Terragen tab) turns the scene's camera into a panorama:
+**Projection** Cylindrical (straight verticals, the horizon across the middle) or Spherical
+(equirectangular: 360 by 180 degrees takes in every direction, for a VR or environment image),
+with the angles it takes in **Across** and **Up and down**. The camera keeps its place and heading
+but is levelled so the horizon runs straight, and the image's height follows the angles so the
+pixels stay square; the ground cover, water and clouds set their detail by the panorama's pixel.
+Back to **Normal**, the camera's own angle, tilt and image height return. These are Blender's own
+panoramic cameras, so they render in Cycles only. Terragen 0.9 itself renders only the flat view.
+
+### Foliage
+
+![Snowy spruce over a lake: seed 7, GrassAndSnow2, the default foliage](examples/renders/foliage_lake.jpg)
+
+Tick **Foliage** in Add > Terragen Landscape or File > Import > Terragen to scatter alpine trees,
+dwarf pine and grass over the land. Terragen 0.9 has no foliage, so this is new rather than
+ported, but it is placed by the ground cover's own rule: each foliage layer has a coverage, a
+variation, a noise origin and height and slope limits with fuzz, worked out with Terragen's noise
+at every point of the terrain, and it grows only where the ground layers it is set to grow on show
+(by default the grass layers, so not on bare snow, rock or sand). Blender's geometry nodes then
+scatter that many plants per 100 m² over the terrain.
+
+![Terrain 2 imported without foliage and with it](examples/renders/foliage_t2a.jpg)
+
+Snow lies on the trees by the snow on the ground around them: the ground layers named snow, ice
+or glacier give each tree its share, and the snow settles on the upper sides of its boughs,
+further down them the more snow there is. The trees carry a little less than the land, so they
+stand out dark against it: none until a twelfth of the ground around them is snow, and each
+layer's **Snow** (0.85 of the ground's share by default) scales it. The trees are made in code:
+spruce and fir are a thin trunk with 40 or so whorls of ragged, drooping boughs over a dark core,
+shaded darker towards the trunk; dwarf pine is a low tangle of crooked stems. There are 12 shapes
+of each, so trees standing alone do not share an outline: whorls of uneven size, gaps where boughs
+died back, one side shorter, some bare trunk, a build (a cone, a narrow spire, a low skirt of
+boughs under a thin crown, or tattered) and a top (a spike, broken, forked or bent).
+They are built to read at the distances these scenes are seen from; close up they are still
+faceted. They are lit by the scene's sun lamp (so they cast shadows, and the land takes the
+lamp's light too while there is foliage) and the engine's sky light, through the engine's haze.
+
+The defaults, all in the sidebar's **Foliage** panel (N, Terragen tab; Default Foliage fills it):
+
+| Layer | Per 100 m² | Height | Coverage | Steepest slope | Out to |
+|---|---|---|---|---|---|
+| Spruce | 3 | 20 m | 0.6 | 1.3 | everywhere |
+| Fir | 1.5 | 15 m | 0.5 | 1.1 | everywhere |
+| Dwarf pine | 5 | 1.5 m | 0.6 | 1.6 | 1200 m |
+| Grass tufts | 250 | 0.4 m | 0.75 | none | 70 m |
+
+Each layer also has a plant (spruce, fir, dwarf pine, broadleaf tree, bush, grass tuft or the
+plainer stacked-cone conifer), a colour, snow, a height variation and a **Grows on** list (words in
+the ground layers' names, comma separated, empty for anywhere). Density, height, distance, colour,
+snow and the rule's settings change at once; a new layer or a new plant takes **Rebuild
+Landscape**. Large and repeating terrains get no foliage yet.
+
+![Snowy woods along a far shore](examples/renders/foliage_shore.jpg)
+
+The plants are instances, so they are cheap: on terrain 2 at 640 × 480 and 32 samples, render
+memory goes from 70 MB to 527 MB and the render takes about as long (42 s against 41 s); the
+landscape above renders in 38 s and 528 MB. Working out and scattering the foliage adds about
+10 s to an import. Scenes without foliage render exactly as before.
+
 ### Water effects
 
 ![Surf in waves, ice and lava in the same cove, the engine with WaterWorks above and Blender below](examples/renders/water_effects.jpg)

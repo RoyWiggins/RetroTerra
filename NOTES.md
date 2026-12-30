@@ -3,7 +3,7 @@
 Everything was checked against the engine's own renders (run headless through a WebAssembly
 port of it, and a native build). Hex addresses such as 0x1001d430 name functions in Terragen 0.9's
 `Terragen.dll`, which is not part of this repository. The scores are NVIDIA's FLIP (0 is
-identical) at 320 × 240 against the engine.
+identical) at 320 × 240 against the engine (rendered larger and shrunk since 30 Dec 2026).
 
 ## Latest
 
@@ -19,6 +19,18 @@ code, each checked against values logged in the engine itself:
   units, and the air in front of the clouds from the sky's own march (0.133 to 0.120; `Overcast`
   0.142 to 0.083). Four views got a little worse (0.006 to 0.013): in shade there, the land's own
   colour is about a tenth too bright, which the fitted light had hidden.
+- **Land lit by land:** the land's sky light and shader sun are drawn as light, and Cycles took
+  sunlit slopes as lamps shining on the rest of the land; that light now reaches only the camera
+  and reflections, as the engine has none (38-scene mean 0.128 to 0.119; close cliff 2 0.214 to
+  0.121).
+- **Scoring:** logged point by point on terrain 2's near slope, the ground cover (snow 0.346 of
+  the points in the engine, 0.347 here), the unlit colour and the light all match the engine. What
+  differed was the test: rendered at 320 wide, each Blender pixel averaged its snow and grass
+  before the tone curve, which comes out brighter than the engine toning each point and the
+  image then being shrunk. `tests/compare.py` now renders at four times the size it scores at
+  (twice the engine's) and shrinks the result as the engine's is (0.119 to 0.111). The shading
+  cubes are also looked up at a random point inside each, as the engine's (`CELL_JITTER`, 0.111
+  to 0.110).
 
 ## Part by part
 
