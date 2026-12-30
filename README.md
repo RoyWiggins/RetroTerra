@@ -197,6 +197,17 @@ toward the south-west). As the octaves move
 apart the surface changes shape as it goes instead of sliding as one pattern. Unticked, the water
 renders exactly as before. The animation does not loop.
 
+### Panoramas
+
+The sidebar's **View** panel (N, Terragen tab) turns the scene's camera into a panorama:
+**Projection** Cylindrical (straight verticals, the horizon across the middle) or Spherical
+(equirectangular: 360 by 180 degrees takes in every direction, for a VR or environment image),
+with the angles it takes in **Across** and **Up and down**. The camera keeps its place and heading
+but is levelled so the horizon runs straight, and the image's height follows the angles so the
+pixels stay square; the ground cover, water and clouds set their detail by the panorama's pixel.
+Back to **Normal**, the camera's own angle, tilt and image height return. These are Blender's own
+panoramic cameras, so they render in Cycles only. Terragen 0.9 itself renders only the flat view.
+
 ### Foliage
 
 ![Snowy spruce over a lake: seed 7, GrassAndSnow2, the default foliage](examples/renders/foliage_lake.jpg)

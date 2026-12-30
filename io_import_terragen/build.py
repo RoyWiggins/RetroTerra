@@ -498,7 +498,7 @@ def build_surface_material(name, layers, terrain, edge=1.0, bump_strength=1.0, h
     fp = None
     if pixel_angle:
         camd = T.node('ShaderNodeCameraData', (-1800, 500))
-        fp = T.math('MULTIPLY', _sock(camd.outputs, 'View Distance'), pixel_angle * CELL_PIXELS / scale)
+        fp = _pixel_mul(T, _sock(camd.outputs, 'View Distance'), pixel_angle, CELL_PIXELS / scale)
         cs = T.math('POWER', 2.0, T.math('FLOOR', T.math('LOGARITHM', T.math('MAXIMUM', fp, 1e-3), 2.0)))
         v1 = T.node('ShaderNodeVectorMath', (-1200, 500), operation='SCALE')
         T.link(grid3.outputs[0], v1.inputs[0]); T.link(T.math('DIVIDE', 1.0, cs), _sock(v1.inputs, 'Scale'))
@@ -1183,6 +1183,17 @@ def _stepped_depth(m, d, hc, s, hh):
 STEP_LEN = 64.0
 
 
+def _pixel_mul(T, dist, pixel_angle, k):
+    """dist times the angle one pixel spans times k: a node labelled 'tg pixel angle' that
+    keeps k, so that a change of projection (panorama.py) can set the pixel's angle again."""
+    out = T.math('MULTIPLY', dist, pixel_angle * k)
+    n = out.node
+    n.label = 'tg pixel angle'
+    n['tg_k'] = float(k)
+    n['tg_pixel_angle'] = float(pixel_angle)
+    return out
+
+
 def _ray_distance(T):
     """How far the ray that reached the point came: from the camera, or (HAZE_RAY) from the
     water it was reflected off."""
@@ -1561,7 +1572,7 @@ def build_water(name, terrain, s, collection, haze=None, pixel_angle=None, horiz
         # a step d along x and y (water_sample, quad_normal), the waves going down to half that
         # step: lim = max(2 ws / d, 1)
         cam = T.node('ShaderNodeCameraData', (-1600, -300))
-        fp = T.math('MULTIPLY', _sock(cam.outputs, 'View Distance'), pixel_angle * CELL_PIXELS * WATER_FACET_K / terrain.scale)
+        fp = _pixel_mul(T, _sock(cam.outputs, 'View Distance'), pixel_angle, CELL_PIXELS * WATER_FACET_K / terrain.scale)
         cs = T.math('MULTIPLY', T.math('POWER', 2.0, T.math('FLOOR', T.math('LOGARITHM', T.math('MAXIMUM', fp, 1e-4), 2.0))), terrain.scale / ws)
         x0 = T.math('MULTIPLY', T.math('FLOOR', T.math('DIVIDE', u, cs)), cs)
         y0 = T.math('MULTIPLY', T.math('FLOOR', T.math('DIVIDE', v, cs)), cs)
@@ -1612,7 +1623,7 @@ def build_water(name, terrain, s, collection, haze=None, pixel_angle=None, horiz
         lvl = None
         if pixel_angle:
             cam = T.node('ShaderNodeCameraData', (-1600, -300))
-            size = T.math('MAXIMUM', T.math('MULTIPLY', _sock(cam.outputs, 'View Distance'), pixel_angle * WATER_DETAIL), 1e-4)
+            size = T.math('MAXIMUM', _pixel_mul(T, _sock(cam.outputs, 'View Distance'), pixel_angle, WATER_DETAIL), 1e-4)
             lvl = T.math('DIVIDE', T.math('LOGARITHM', T.math('DIVIDE', 2.0 * ws, size), 1.7), 1.0)
         if WATER_NOISE == 'engine':
             lim = T.math('POWER', 1.7, T.math('ADD', lvl, 0.5)) if lvl is not None else 1e9
@@ -1971,7 +1982,7 @@ def build_clouds(name, terrain, s, collection, haze=None, pixel_angle=None):
         if pixel_angle:
             # the turbulence goes down to the engine's cloud polygon there (its limit is 1 / size)
             camd = T.node('ShaderNodeCameraData')
-            fp = T.math('MAXIMUM', T.math('MULTIPLY', _sock(camd.outputs, 'View Distance'), pixel_angle * CLOUD_QUAD_K / (scale * cell)), 1e-6)
+            fp = T.math('MAXIMUM', _pixel_mul(T, _sock(camd.outputs, 'View Distance'), pixel_angle, CLOUD_QUAD_K / (scale * cell)), 1e-6)
             lim = T.math('POWER', 2.0, T.math('MULTIPLY', T.math('FLOOR', T.math('LOGARITHM', fp, 2.0)), -1.0))
     den = density(u, v, lim=lim)
     inside = T.math('MULTIPLY', T.math('MULTIPLY', T.math('GREATER_THAN', u, 0.0), T.math('GREATER_THAN', v, 0.0)),
