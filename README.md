@@ -185,6 +185,44 @@ python examples/sweep_cover.py frames 720 405 24 32
 python examples/make_video.py frames cover_sweep.mp4 --plain 10
 ```
 
+### Foliage
+
+![Woods over a lake: seed 7, GrassAndSnow2, the default foliage](examples/renders/foliage_lake.jpg)
+
+Tick **Foliage** in Add > Terragen Landscape or File > Import > Terragen to scatter trees, bushes
+and grass over the land. Terragen 0.9 has no foliage, so this is new rather than ported, but it is
+placed by the ground cover's own rule: each foliage layer has a coverage, a variation, a noise
+origin and height and slope limits with fuzz, worked out with Terragen's noise at every point of
+the terrain, and it grows only where the ground layers it is set to grow on show (by default the
+grass layers, so not on snow, rock or sand). Blender's geometry nodes then scatter that many plants
+per 100 m² over the terrain.
+
+![Terrain 2 imported without foliage and with it](examples/renders/foliage_t2a.jpg)
+
+The defaults, all in the sidebar's **Foliage** panel (N, Terragen tab; Default Foliage fills it):
+
+| Layer | Per 100 m² | Height | Coverage | Steepest slope | Out to |
+|---|---|---|---|---|---|
+| Conifers | 3 | 14 m | 0.6 | 1.3 | everywhere |
+| Broadleaf trees | 1.5 | 11 m | 0.5 | 1.0 | everywhere |
+| Bushes | 6 | 1.4 m | 0.6 | 1.5 | 800 m |
+| Grass tufts | 250 | 0.45 m | 0.75 | none | 70 m |
+
+Each layer also has a plant (conifer, broadleaf tree, bush or grass tuft), a colour, a height
+variation and a **Grows on** list (words in the ground layers' names, comma separated, empty for
+anywhere). Density, height, distance, colour and the rule's settings change at once; a new layer
+or a new plant takes **Rebuild Landscape**. The plants are simple low-poly models made in code,
+lit by the scene's sun lamp (so they cast shadows, and the land takes the lamp's light too while
+there is foliage) and the engine's sky light, through the engine's haze. Large and repeating
+terrains get no foliage yet.
+
+![Woods along a far shore](examples/renders/foliage_shore.jpg)
+
+The plants are instances, so they are cheap: on terrain 2 at 640 × 480 and 32 samples, render
+memory goes from 70 MB to 425 MB and the render takes about as long (36 s against 42 s, the land
+under the trees being hidden); on the landscape above, 630,000 trees and 22,000 bushes
+render in 31 s and 443 MB. Working out and scattering the foliage adds about 7 s to an import. Scenes without foliage render exactly as before.
+
 ## How close it is
 
 Most of the importer is ported from Terragen's own code and checked against the engine's renders

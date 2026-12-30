@@ -89,6 +89,7 @@ SHADER_SUN_K = 1.0                  # the shader's sun on the land, over the lam
 LAND_LIGHT_CAMERA_ONLY = True       # the land's sky light and shader sun light nothing else (no land-to-land light)
 BUMP_FBM_OCTAVES = 12               # octaves of the noise sum that varies each layer's bump strength
 FINE_W = 0.9                        # share of the coverage noise's spread that changes cube to cube
+FOLIAGE_SHADOWS = True              # with foliage, the terrain is lit by the sun lamp so the plants cast shadows on it
 CELL_JITTER = True                  # each shading cube looked up at a random point inside it, as the engine's (cell_jitter)
 TWO_PASS = True                     # surface_shade's second, finer coverage test (breaks up snow edges)
 ENGINE_GRAD = True                  # slope as the engine's shade_point measures it, from a height texture
@@ -2676,27 +2677,29 @@ def render_settings(scene, s):
 def import_scene(context, terrain, layers=None, world=None, atmosphere=None, name='Terragen',
                  step=1, smooth=True, material=True, water='AUTO', sun=True, sky='TERRAGEN',
                  camera=True, settings=True, edge=1.0, bump_strength=1.0, haze=True, clouds='AUTO',
-                 large=False, horizon_water=False, tiles=0):
+                 large=False, horizon_water=False, tiles=0, foliage=None):
     """Adds the scene to a new collection and returns it.  water: 'AUTO' (when the world has a
     water level, or the terrain dips below the default one), 'ON' or 'OFF'.  large: the terrain as
     a coarse flat mesh that Cycles dices to about a pixel and the material lifts to the heights
     (LARGE_*), for terrains too big for a mesh at every point; step is then worked out.
     horizon_water: the water reaches the horizon instead of ending with the terrain.  tiles: the
     terrain repeats this many times further out on every side (the generator's subdivide and
-    displace terrains join seamlessly; others show a seam), as a large terrain."""
+    displace terrains join seamlessly; others show a seam), as a large terrain.  foliage: foliage
+    layers (foliage.DEFAULTS or the panel's) to scatter over the terrain, or None."""
     global _TILE
     if tiles > 0:
         large = True
         _TILE = (terrain.w - 1, terrain.h - 1)
     try:
         return _import_scene(context, terrain, layers, world, atmosphere, name, step, smooth, material, water, sun, sky,
-                             camera, settings, edge, bump_strength, haze, clouds, large, horizon_water, tiles)
+                             camera, settings, edge, bump_strength, haze, clouds, large, horizon_water, tiles,
+                             foliage)
     finally:
         _TILE = None
 
 
 def _import_scene(context, terrain, layers, world, atmosphere, name, step, smooth, material, water, sun, sky,
-                  camera, settings, edge, bump_strength, haze, clouds, large, horizon_water, tiles):
+                  camera, settings, edge, bump_strength, haze, clouds, large, horizon_water, tiles, foliage=None):
     s = formats.scene_settings(terrain, world, atmosphere)
     hz = None
     if haze and sky == 'TERRAGEN':
@@ -2719,11 +2722,17 @@ def _import_scene(context, terrain, layers, world, atmosphere, name, step, smoot
         mod.use_adaptive_subdivision = True
         mod.adaptive_pixel_size = LARGE_PIXEL
     ter['terragen_scale'] = terrain.scale
+    ter['terragen_tsize'] = float(max(terrain.w, terrain.h) - 1)
+    ter['terragen_step'] = step
+    if foliage and (large or tiles > 0):
+        print('Terragen: foliage is not made for large or repeating terrains yet')
+        foliage = None
+    # with foliage the terrain takes the sun lamp's light, so that the plants shade it
+    shader_sun = ANALYTIC_SUN and ANALYTIC_AMBIENT and sun and sky == 'TERRAGEN' and not (foliage and FOLIAGE_SHADOWS)
     if material:
         mat = build_surface_material(name + ' surface', layers or default_layers(), terrain, edge, bump_strength, hz,
                                      2.0 / (max(s['zoom'], 1e-3) * max(s['image'][0], 1)), s if sky == 'TERRAGEN' else None,
-                                     sun_in_shader=ANALYTIC_SUN and ANALYTIC_AMBIENT and sun and sky == 'TERRAGEN',
-                                     large=large)
+                                     sun_in_shader=shader_sun, large=large)
         me.materials.append(mat)
     made = {'terrain': ter}
     lo = min(float(v) for v in terrain.heights)
@@ -2737,7 +2746,7 @@ def _import_scene(context, terrain, layers, world, atmosphere, name, step, smoot
     sun_ob = None
     if sun:
         sun_ob = made['sun'] = build_sun(name + ' sun', s, coll, terrain)
-        if material and ANALYTIC_SUN and ANALYTIC_AMBIENT and sky == 'TERRAGEN':
+        if material and shader_sun:
             # the terrain's shader has the sun already (sun_light): leave it out of the lamp's light
             rc = bpy.data.collections.new(name + ' sun lit')
             rc.objects.link(ter)
@@ -2750,4 +2759,14 @@ def _import_scene(context, terrain, layers, world, atmosphere, name, step, smoot
         context.scene.camera = made['camera']
     if settings:
         render_settings(context.scene, s)
+    if foliage:
+        import json
+        from . import foliage as fol
+        used = layers or default_layers()
+        ground = [dict(name=L.name, parent=L.parent, coverage=L.coverage, variation=L.variation,
+                       origin=tuple(L.origin), alt=tuple(L.alt) if L.alt else None,
+                       slope=tuple(L.slope) if L.slope else None) for L in used]
+        ter['terragen_layers_json'] = json.dumps(ground)
+        made['foliage'] = fol.grow(context, coll, ter, foliage, ground, s, hz, camera=made.get('camera'),
+                                   sun=sun_ob)
     return made

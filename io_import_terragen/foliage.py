@@ -1,0 +1,775 @@
+"""Foliage: trees, bushes and grass scattered over the terrain by rules like the ground cover's.
+
+Each foliage layer has the ground cover's own rule (layer_coverage, 0x10026a20: Terragen's value
+noise, a coverage, a variation, and height and slope limits with fuzz), worked out at every
+point of the terrain mesh, times how much of the ground layers it grows on shows there (the
+grass, say, and not the snow that lies over it).  That density is stored on the terrain as a
+point attribute, and a geometry nodes modifier on a foliage object scatters the layer's plant
+over it: so many plants per 100 square metres, out to a distance from the camera.
+
+Terragen 0.9 has no foliage of its own, so there is nothing of the engine's to match here: the
+plants are simple low-poly models made in code, lit by the scene's sun lamp (so they cast
+shadows) and the engine's sky light, through the engine's haze.
+"""
+import math
+
+import bpy
+from bpy.props import (BoolProperty, CollectionProperty, EnumProperty, FloatProperty, FloatVectorProperty,
+                       IntProperty, StringProperty)
+
+KINDS = [('CONIFER', 'Conifer', 'A cone-shaped evergreen tree'),
+         ('BROADLEAF', 'Broadleaf tree', 'A tree with a round crown'),
+         ('BUSH', 'Bush', 'A low rounded shrub'),
+         ('GRASS', 'Grass tuft', 'A tuft of grass blades')]
+
+# The defaults, chosen for a temperate scene (Terragen's GrassAndSnow and similar): per 100 m2,
+# metres.  grows_on: ground layers whose names contain any of these words (comma separated); empty
+# grows anywhere.
+DEFAULTS = [
+    dict(name='Conifers', kind='CONIFER', density=3.0, height=14.0, height_var=0.35, coverage=0.6, variation=1.0,
+         origin=(1234.0, 5678.0, 0.0), grows_on='grass', max_distance=0.0, colour=(0.03, 0.065, 0.035),
+         slope_max_on=True, slope_max=1.3, slope_fuzz_max=0.2),
+    dict(name='Broadleaf trees', kind='BROADLEAF', density=1.5, height=11.0, height_var=0.3, coverage=0.5,
+         variation=1.0, origin=(8765.0, 4321.0, 0.0), grows_on='grass', max_distance=0.0, colour=(0.06, 0.10, 0.03),
+         slope_max_on=True, slope_max=1.0, slope_fuzz_max=0.15),
+    dict(name='Bushes', kind='BUSH', density=6.0, height=1.4, height_var=0.4, coverage=0.6, variation=1.0,
+         origin=(3141.0, 2718.0, 0.0), grows_on='grass', max_distance=800.0, colour=(0.06, 0.09, 0.035),
+         slope_max_on=True, slope_max=1.5, slope_fuzz_max=0.2),
+    dict(name='Grass tufts', kind='GRASS', density=250.0, height=0.45, height_var=0.4, coverage=0.75, variation=1.0,
+         origin=(1618.0, 1414.0, 0.0), grows_on='grass', max_distance=70.0, colour=(0.09, 0.15, 0.05)),
+]
+TRUNK = (0.10, 0.07, 0.045)
+SHARE_LO, SHARE_HI = 0.25, 0.75   # how much of the ground layer must show for no plants, and for all
+COLOUR_VAR = 0.25          # each plant's leaf colour varies by up to this share
+
+
+# ------------------------------------------------------------------ the rule (numpy)
+def noise_table():
+    """The engine's 128 x 128 value-noise table (rand() after srand(1), less a half)."""
+    import numpy as np
+    st, t = 1, np.empty(0x4000, np.float32)
+    for i in range(0x4000):
+        st = (st * 214013 + 2531011) & 0xffffffff
+        t[i] = np.float32(((st >> 16) & 0x7fff) * np.float32(1.0 / 32767.0)) - np.float32(0.5)
+    return t.reshape(128, 128)
+
+
+_TABLE = None
+
+
+def value_fbm(gx, gy, origin, tsize, octaves):
+    """The engine's coverage noise sum (value_fbm, 0x10020290) at grid coordinates gx, gy: the
+    table smoothstep-interpolated, octaves of equal strength at (point / tsize) * 2^k plus the
+    layer's origin, as build.py's engine_noise."""
+    import numpy as np
+    global _TABLE
+    if _TABLE is None:
+        _TABLE = noise_table()
+    tb = _TABLE
+    total = np.zeros_like(gx, dtype=np.float64)
+    for k in range(octaves):
+        f = 2.0 ** k
+        uv = []
+        for a, g in ((0, gx), (1, gy)):
+            o = (math.floor(origin[a]) % 128) * f % 128 + (origin[a] - math.floor(origin[a])) * f
+            uv.append(np.mod(g * (f / tsize) + o % 128.0, 128.0))
+        u, v = uv
+        iu, iv = np.floor(u).astype(int), np.floor(v).astype(int)
+        fu, fv = u - iu, v - iv
+        su, sv = fu * fu * (3 - 2 * fu), fv * fv * (3 - 2 * fv)
+        i0, i1, j0, j1 = iu % 128, (iu + 1) % 128, iv % 128, (iv + 1) % 128
+        a = tb[j0, i0] * (1 - su) + tb[j0, i1] * su
+        b = tb[j1, i0] * (1 - su) + tb[j1, i1] * su
+        total += a * (1 - sv) + b * sv
+    return total
+
+
+def _limits(on_lo, on_hi, lo, hi, flo, fhi, h):
+    import numpy as np
+    d = np.zeros_like(h)
+    if on_lo:
+        d += np.exp(-np.clip((h - lo) / max(flo, 1e-4), -5.0, 60.0))
+    if on_hi:
+        d += np.exp(-np.clip((hi - h) / max(fhi, 1e-4), -5.0, 60.0))
+    return d
+
+
+def coverage(L, gx, gy, alt, slope, tsize, octaves):
+    """layer_coverage's sigmoid(4 (k n + 2 (1 + k) (COVR - limits - 0.5))) at the points, without
+    the bumps (the plants stand on the terrain's own slope).  L: a dict, or an object, with
+    coverage, variation, origin and alt / slope limits."""
+    import numpy as np
+    g = (lambda k, d=None: L.get(k, d)) if isinstance(L, dict) else (lambda k, d=None: getattr(L, k, d))
+    k = max(float(g('variation', 1.0) or 0.0), 0.0)
+    n = value_fbm(gx, gy, g('origin', (0.0, 0.0, 0.0)), tsize, octaves)
+    th = np.full_like(gx, float(g('coverage', 0.5)), dtype=np.float64)
+    alt_l, slope_l = g('alt'), g('slope')
+    if alt_l is None:
+        alt_l = (g('alt_min_on', False), g('alt_max_on', False), g('alt_min', 0.0), g('alt_max', 0.0),
+                 g('alt_fuzz_min', 5.76), g('alt_fuzz_max', 5.76))
+    if slope_l is None:
+        slope_l = (g('slope_min_on', False), g('slope_max_on', False), g('slope_min', 1.0), g('slope_max', 2.0),
+                   g('slope_fuzz_min', 0.36), g('slope_fuzz_max', 0.36))
+    if alt_l:
+        th = th - _limits(*alt_l, alt)
+    if slope_l:
+        th = th - _limits(*slope_l, slope)
+    x = 4.0 * (k * n + 2.0 * (1.0 + k) * (th - 0.5))
+    return 1.0 / (1.0 + np.exp(-np.clip(x, -60.0, 60.0)))
+
+
+def ground_shares(layers, gx, gy, alt, slope, tsize, octaves):
+    """How much of each ground cover layer shows at the points: the material mixes each layer
+    over what is below it by its coverage (its parent's included), so layer j shows by
+    cov_j times (1 - cov_i) for every later layer i."""
+    import numpy as np
+    covs = [np.ones_like(gx, dtype=np.float64)]
+    for i, L in enumerate(layers):
+        if i == 0:
+            continue
+        c = coverage(L, gx, gy, alt, slope, tsize, octaves)
+        p = L.parent if not isinstance(L, dict) else L.get('parent', 0)
+        if 0 < p < len(covs):
+            c = c * covs[p]
+        covs.append(c)
+    shares = []
+    for j in range(len(covs)):
+        s = covs[j].copy()
+        for i in range(j + 1, len(covs)):
+            s *= 1.0 - covs[i]
+        shares.append(s)
+    return shares
+
+
+def density(F, ground, gx, gy, alt, slope, tsize, octaves):
+    """A foliage layer's density (0 to 1) at the points: its own coverage times the share of the
+    ground layers it grows on.  ground: (names, shares)."""
+    import numpy as np
+    d = coverage(F, gx, gy, alt, slope, tsize, octaves)
+    g = F.get('grows_on', '') if isinstance(F, dict) else F.grows_on
+    words = [w.strip().lower() for w in (g or '').split(',') if w.strip()]
+    if words and ground:
+        names, shares = ground
+        on = np.zeros_like(gx, dtype=np.float64)
+        hit = False
+        for nm, sh in zip(names, shares):
+            if any(w in (nm or '').lower() for w in words):
+                on += sh
+                hit = True
+        if hit:
+            # plants need the layer to show clearly: none where it shows under a quarter, all
+            # where it shows over three quarters (else bushes stand on snow over thin grass)
+            t = np.clip((on - SHARE_LO) / (SHARE_HI - SHARE_LO), 0.0, 1.0)
+            d = d * t * t * (3.0 - 2.0 * t)
+    return d
+
+
+def mesh_samples(me, scale, gradient=False):
+    """Grid coordinates, height (grid units) and slope (rise over run) at the mesh's points;
+    with gradient, the slope as (d/dx, d/dy) too."""
+    import numpy as np
+    n = len(me.vertices)
+    co = np.empty(n * 3, np.float32); me.vertices.foreach_get('co', co); co = co.reshape(n, 3).astype(np.float64)
+    nr = np.empty(n * 3, np.float32); me.vertices.foreach_get('normal', nr); nr = nr.reshape(n, 3).astype(np.float64)
+    nz = np.where(np.abs(nr[:, 2]) < 1e-4, 1e-4, nr[:, 2])
+    gx, gy = -nr[:, 0] / nz, -nr[:, 1] / nz
+    slope = np.hypot(gx, gy)
+    out = (co[:, 0] / scale, co[:, 1] / scale, co[:, 2] / scale, slope)
+    return out + ((gx, gy),) if gradient else out
+
+
+def store_densities(ter, foliage, ground_layers):
+    """Work out each foliage layer's density on the terrain mesh and keep it as a point
+    attribute named 'tg foliage <i>'."""
+    import numpy as np
+    me = ter.data
+    scale = float(ter.get('terragen_scale', 1.0))
+    tsize = float(ter.get('terragen_tsize', 256.0))
+    gx, gy, alt, slope = mesh_samples(me, scale)
+    step = float(ter.get('terragen_step', 1))
+    octaves = max(1, int(math.floor(math.log2(4.0 * tsize / max(step, 1e-3)) + 0.01)) + 1)
+    ground = None
+    if ground_layers:
+        ground = ([L.get('name', '') if isinstance(L, dict) else L.name for L in ground_layers],
+                  ground_shares(ground_layers, gx, gy, alt, slope, tsize, octaves))
+    for i, F in enumerate(foliage):
+        d = density(F, ground, gx, gy, alt, slope, tsize, octaves).astype(np.float32)
+        nm = 'tg foliage %d' % i
+        a = me.attributes.get(nm)
+        if a is None or a.domain != 'POINT' or a.data_type != 'FLOAT':
+            if a is not None:
+                me.attributes.remove(a)
+            a = me.attributes.new(nm, 'FLOAT', 'POINT')
+        a.data.foreach_set('value', d)
+    me.update()
+
+
+# ------------------------------------------------------------------ plants (meshes)
+def _mesh_from(name, parts):
+    """A mesh from (verts, faces, material index) parts."""
+    verts, faces, mats = [], [], []
+    for vs, fs, mi in parts:
+        o = len(verts)
+        verts += vs
+        for f in fs:
+            faces.append(tuple(o + i for i in f))
+            mats.append(mi)
+    me = bpy.data.meshes.new(name)
+    me.from_pydata(verts, [], faces)
+    me.polygons.foreach_set('material_index', mats)
+    me.polygons.foreach_set('use_smooth', [True] * len(faces))
+    me.update()
+    return me
+
+
+def _cone(r0, r1, z0, z1, n=8, cap=True):
+    vs = [(r0 * math.cos(2 * math.pi * i / n), r0 * math.sin(2 * math.pi * i / n), z0) for i in range(n)]
+    if r1 > 1e-6:
+        vs += [(r1 * math.cos(2 * math.pi * i / n), r1 * math.sin(2 * math.pi * i / n), z1) for i in range(n)]
+        fs = [(i, (i + 1) % n, n + (i + 1) % n, n + i) for i in range(n)]
+        if cap:
+            fs.append(tuple(range(n - 1, -1, -1)))
+    else:
+        vs.append((0.0, 0.0, z1))
+        fs = [(i, (i + 1) % n, n) for i in range(n)]
+        if cap:
+            fs.append(tuple(range(n - 1, -1, -1)))
+    return vs, fs
+
+
+def _skirt(r, z0, z1, n, rnd):
+    """One drooping tier of a conifer: a star of branch tips round a point, the tips lower than
+    the notches between them, so it reads as boughs and not a smooth cone."""
+    vs, fs = [], []
+    for i in range(n):
+        a = 2 * math.pi * (i + 0.3 * rnd.random()) / n
+        k = r * (1.0 if i % 2 == 0 else 0.62) * (0.85 + 0.3 * rnd.random())
+        dz = -0.05 * r / 0.3 if i % 2 == 0 else 0.03 * r / 0.3
+        vs.append((k * math.cos(a), k * math.sin(a), z0 + dz))
+    vs.append((0.0, 0.0, z1))
+    vs.append((0.0, 0.0, z0 + 0.06))
+    top, bot = n, n + 1
+    for i in range(n):
+        fs.append((i, (i + 1) % n, top))
+        fs.append(((i + 1) % n, i, bot))
+    return vs, fs
+
+
+def _blob(r, cz, sx=1.0, sy=1.0, sz=1.0, rings=5, segs=8, wobble=0.12, seed=0):
+    """A lumpy sphere: crown or bush."""
+    import random
+    rnd = random.Random(seed)
+    vs = [(0.0, 0.0, cz - r * sz)]
+    for j in range(1, rings):
+        th = math.pi * j / rings
+        for i in range(segs):
+            ph = 2 * math.pi * i / segs + (0.5 * j)
+            k = r * (1.0 + wobble * (rnd.random() * 2 - 1))
+            vs.append((k * sx * math.sin(th) * math.cos(ph), k * sy * math.sin(th) * math.sin(ph), cz - k * sz * math.cos(th)))
+    vs.append((0.0, 0.0, cz + r * sz))
+    fs = [(0, 1 + (i + 1) % segs, 1 + i) for i in range(segs)]
+    for j in range(rings - 2):
+        a, b = 1 + j * segs, 1 + (j + 1) * segs
+        fs += [(a + i, a + (i + 1) % segs, b + (i + 1) % segs, b + i) for i in range(segs)]
+    top, last = len(vs) - 1, 1 + (rings - 2) * segs
+    fs += [(last + i, last + (i + 1) % segs, top) for i in range(segs)]
+    return vs, fs
+
+
+def plant_mesh(kind, name, variant=0):
+    """A plant 1 m tall (the modifier scales it); material 0 leaves, 1 trunk."""
+    import random
+    rnd = random.Random(variant * 7919 + 13)
+    if kind == 'CONIFER':
+        parts = [(*_cone(0.03, 0.02, 0.0, 0.3, 6), 1)]
+        tiers = 5 + variant % 3
+        for t in range(tiers):
+            z0 = 0.12 + 0.78 * t / tiers
+            r0 = 0.30 * (1.0 - 0.8 * t / tiers) * (0.85 + 0.3 * rnd.random())
+            parts.append((*_skirt(r0, z0, min(1.0, z0 + 0.32), 14, rnd), 0))
+        return _mesh_from(name, parts)
+    if kind == 'BROADLEAF':
+        parts = [(*_cone(0.05, 0.03, 0.0, 0.5, 6), 1)]
+        parts.append((*_blob(0.3, 0.66, 1.0 + 0.1 * rnd.random(), 1.0, 0.9, seed=variant), 0))
+        parts.append((*_blob(0.2, 0.78, 0.9, 1.0, 0.9, seed=variant + 99), 0))
+        # shift the second blob aside so the crowns are not round
+        vs, fs, mi = parts[2]
+        dx, dy = 0.12 * math.cos(variant), 0.12 * math.sin(variant)
+        parts[2] = ([(x + dx, y + dy, z) for x, y, z in vs], fs, mi)
+        return _mesh_from(name, parts)
+    if kind == 'BUSH':
+        return _mesh_from(name, [(*_blob(0.5, 0.45, 1.2, 1.0, 0.9, rings=4, segs=7, wobble=0.2, seed=variant), 0)])
+    # grass: thin blades leaning out from the middle
+    parts = []
+    nb = 9
+    for b in range(nb):
+        a = 2 * math.pi * b / nb + rnd.random()
+        lean = 0.15 + 0.25 * rnd.random()
+        h = 0.7 + 0.3 * rnd.random()
+        w = 0.025
+        ca, sa = math.cos(a), math.sin(a)
+        bx, by = 0.05 * ca, 0.05 * sa
+        vs = [(bx - w * sa, by + w * ca, 0.0), (bx + w * sa, by - w * ca, 0.0), (bx + lean * ca, by + lean * sa, h)]
+        parts.append((vs, [(0, 1, 2)], 0))
+    return _mesh_from(name, parts)
+
+
+# ------------------------------------------------------------------ materials
+def plant_material(name, colour, s, hz, light_camera_only=True):
+    """Leaves (or trunk) lit by the scene's sun lamp (Cycles, with shadows) plus the engine's sky
+    light worked out in the shader, through the engine's haze, as the terrain."""
+    from . import build
+    m = build._new_material(name)
+    T = build._Tree(m.node_tree)
+    out = T.node('ShaderNodeOutputMaterial')
+    rgb = T.node('ShaderNodeRGB')
+    rgb.label = 'tg foliage colour'
+    rgb.outputs[0].default_value = (*colour[:3], 1.0)
+    # each plant a little lighter or darker, greener or yellower
+    oi = T.node('ShaderNodeObjectInfo')
+    hsv = T.node('ShaderNodeHueSaturation')
+    T.link(rgb.outputs[0], hsv.inputs['Color'])
+    T.link(T.math('ADD', T.math('MULTIPLY', T.math('SUBTRACT', oi.outputs['Random'], 0.5), 0.06), 0.5), hsv.inputs['Hue'])
+    rnd2 = T.node('ShaderNodeTexWhiteNoise')
+    rnd2.noise_dimensions = '1D'
+    T.link(oi.outputs['Random'], _in(rnd2, 'W'))
+    T.link(T.math('ADD', T.math('MULTIPLY', T.math('SUBTRACT', rnd2.outputs[0], 0.5), 2.0 * COLOUR_VAR), 1.0), hsv.inputs['Value'])
+    colour_s = hsv.outputs[0]
+    tc = T.node('ShaderNodeTexCoord')
+    nz = T.node('ShaderNodeTexNoise')
+    T.link(tc.outputs['Object'], nz.inputs['Vector'])
+    _in(nz, 'Scale').default_value = 12.0
+    _in(nz, 'Detail').default_value = 3.0
+    mot = T.node('ShaderNodeVectorMath', operation='SCALE')
+    T.link(colour_s, mot.inputs[0])
+    T.link(T.math('ADD', T.math('MULTIPLY', T.math('SUBTRACT', _out(nz, 'Fac'), 0.5), 1.2), 1.0), _in(mot, 'Scale'))
+    colour_s = mot.outputs[0]
+    HZ = build._haze_nodes(T, hz) if hz and hz.get('engine') else None
+    if HZ:
+        colour_s = build.tint(T, colour_s, HZ)
+    bsdf = T.node('ShaderNodeBsdfDiffuse')
+    T.link(colour_s, bsdf.inputs['Color'])
+    lit = bsdf.outputs[0]
+    if s is not None and build.ANALYTIC_AMBIENT:
+        geo = T.node('ShaderNodeNewGeometry')
+        amb = build.ambient(T, s, colour_s, geo.outputs['Normal'])
+        if light_camera_only:
+            mx = T.node('ShaderNodeMixShader')
+            T.link(T.node('ShaderNodeLightPath').outputs['Is Diffuse Ray'], mx.inputs[0])
+            T.link(amb, mx.inputs[1])
+            amb = mx.outputs[0]
+            cm = getattr(m, 'cycles', None)
+            if cm is not None and hasattr(cm, 'emission_sampling'):
+                cm.emission_sampling = 'NONE'
+        add = T.node('ShaderNodeAddShader')
+        T.link(lit, add.inputs[0]); T.link(amb, add.inputs[1])
+        lit = add.outputs[0]
+    T.link(build._hazed(T, lit, hz, HZ), out.inputs['Surface'])
+    return m
+
+
+def _in(node, name):
+    for s in node.inputs:
+        if s.name == name:
+            return s
+    return node.inputs[0]
+
+
+# ------------------------------------------------------------------ the scattering (geometry nodes)
+def _scatter_group():
+    name = 'Terragen foliage scatter'
+    ng = bpy.data.node_groups.get(name)
+    if ng is not None:
+        return ng
+    ng = bpy.data.node_groups.new(name, 'GeometryNodeTree')
+    io = ng.interface
+    io.new_socket('Geometry', in_out='INPUT', socket_type='NodeSocketGeometry')
+    for nm, kind in (('Terrain', 'NodeSocketObject'), ('Plants', 'NodeSocketCollection'),
+                     ('Camera', 'NodeSocketObject'), ('Attribute', 'NodeSocketString'),
+                     ('Per 100 m2', 'NodeSocketFloat'), ('Height', 'NodeSocketFloat'),
+                     ('Height variation', 'NodeSocketFloat'), ('Max distance', 'NodeSocketFloat'),
+                     ('Seed', 'NodeSocketInt')):
+        io.new_socket(nm, in_out='INPUT', socket_type=kind)
+    io.new_socket('Geometry', in_out='OUTPUT', socket_type='NodeSocketGeometry')
+    N, L = ng.nodes, ng.links
+    gi = N.new('NodeGroupInput'); go = N.new('NodeGroupOutput')
+
+    def mth(op, a, b):
+        n = N.new('ShaderNodeMath'); n.operation = op
+        for i, v in enumerate((a, b)):
+            if isinstance(v, (int, float)):
+                n.inputs[i].default_value = v
+            else:
+                L.new(v, n.inputs[i])
+        return n.outputs[0]
+
+    ter = N.new('GeometryNodeObjectInfo'); ter.transform_space = 'RELATIVE'
+    L.new(gi.outputs['Terrain'], ter.inputs['Object'])
+    cam = N.new('GeometryNodeObjectInfo'); cam.transform_space = 'RELATIVE'
+    L.new(gi.outputs['Camera'], cam.inputs['Object'])
+    att = N.new('GeometryNodeInputNamedAttribute'); att.data_type = 'FLOAT'
+    L.new(gi.outputs['Attribute'], att.inputs['Name'])
+    pos = N.new('GeometryNodeInputPosition')
+    dist = N.new('ShaderNodeVectorMath'); dist.operation = 'DISTANCE'
+    L.new(pos.outputs[0], dist.inputs[0]); L.new(cam.outputs['Location'], dist.inputs[1])
+    # within the distance, or everywhere when it is 0
+    near = mth('LESS_THAN', dist.outputs['Value'], gi.outputs['Max distance'])
+    all_ = mth('LESS_THAN', gi.outputs['Max distance'], 0.001)
+    keep = mth('MAXIMUM', near, all_)
+    dens = mth('MULTIPLY', mth('MULTIPLY', _out(att, 'Attribute'), mth('DIVIDE', gi.outputs['Per 100 m2'], 100.0)), keep)
+    dist_pts = N.new('GeometryNodeDistributePointsOnFaces')
+    dist_pts.distribute_method = 'RANDOM'
+    L.new(ter.outputs['Geometry'], dist_pts.inputs['Mesh'])
+    L.new(dens, dist_pts.inputs['Density'])
+    L.new(gi.outputs['Seed'], dist_pts.inputs['Seed'])
+    col = N.new('GeometryNodeCollectionInfo')
+    col.transform_space = 'ORIGINAL'
+    L.new(gi.outputs['Plants'], col.inputs['Collection'])
+    col.inputs['Separate Children'].default_value = True
+    col.inputs['Reset Children'].default_value = True
+    inst = N.new('GeometryNodeInstanceOnPoints')
+    L.new(dist_pts.outputs['Points'], inst.inputs['Points'])
+    L.new(col.outputs[0], inst.inputs['Instance'])
+    inst.inputs['Pick Instance'].default_value = True
+    ri = N.new('FunctionNodeRandomValue'); ri.data_type = 'INT'
+    ri.inputs['Min'].default_value = 0
+    _in_id(ri, 'Max_002', 'Max').default_value = 64
+    L.new(gi.outputs['Seed'], ri.inputs['Seed'])
+    L.new(_out(ri, 'Value', 'INT'), inst.inputs['Instance Index'])
+    # turned at random about the vertical
+    rz = N.new('FunctionNodeRandomValue'); rz.data_type = 'FLOAT'
+    _in_id(rz, 'Min_001', 'Min').default_value = 0.0
+    _in_id(rz, 'Max_001', 'Max').default_value = 2 * math.pi
+    L.new(mth('ADD', gi.outputs['Seed'], 1.0), rz.inputs['Seed'])
+    eul = N.new('ShaderNodeCombineXYZ')
+    L.new(_out(rz, 'Value', 'FLOAT'), eul.inputs[2])
+    rot_in = inst.inputs['Rotation']
+    if 'FunctionNodeEulerToRotation' in dir(bpy.types) or True:
+        try:
+            e2r = N.new('FunctionNodeEulerToRotation')
+            L.new(eul.outputs[0], e2r.inputs[0])
+            L.new(e2r.outputs[0], rot_in)
+        except RuntimeError:
+            L.new(eul.outputs[0], rot_in)
+    # height times 1 +- the variation
+    rs = N.new('FunctionNodeRandomValue'); rs.data_type = 'FLOAT'
+    _in_id(rs, 'Min_001', 'Min').default_value = -1.0
+    _in_id(rs, 'Max_001', 'Max').default_value = 1.0
+    L.new(mth('ADD', gi.outputs['Seed'], 2.0), rs.inputs['Seed'])
+    sc = mth('MULTIPLY', gi.outputs['Height'],
+              mth('MAXIMUM', mth('ADD', 1.0, mth('MULTIPLY', _out(rs, 'Value', 'FLOAT'), gi.outputs['Height variation'])), 0.1))
+    L.new(sc, inst.inputs['Scale'])
+    L.new(inst.outputs[0], go.inputs[0])
+    return ng
+
+
+def _out(node, name, dtype=None):
+    for s in node.outputs:
+        if s.name == name and s.enabled and (dtype is None or s.type == dtype):
+            return s
+    for s in node.outputs:
+        if s.name == name and (dtype is None or s.type == dtype):
+            return s
+    return node.outputs[0]
+
+
+def _in_id(node, ident, name):
+    for s in node.inputs:
+        if s.identifier == ident:
+            return s
+    for s in node.inputs:
+        if s.name == name and s.enabled:
+            return s
+    return node.inputs[name]
+
+
+def _set_input(mod, name, value):
+    ng = mod.node_group
+    for item in ng.interface.items_tree:
+        if getattr(item, 'in_out', None) == 'INPUT' and item.name == name:
+            props = getattr(mod, 'properties', None)
+            if props is not None and hasattr(props, 'inputs'):       # Blender 5
+                getattr(props.inputs, item.identifier).value = value
+            else:
+                mod[item.identifier] = value
+            return
+
+
+def _g(F, k, d=None):
+    return F.get(k, d) if isinstance(F, dict) else getattr(F, k, d)
+
+
+def grow(context, coll, ter, foliage, ground_layers, s, hz, camera=None, sun=None):
+    """Make the foliage objects for the terrain object ter in collection coll.  foliage: dicts
+    (DEFAULTS) or the panel's layers.  Returns the foliage objects."""
+    from . import build
+    store_densities(ter, foliage, ground_layers)
+    ng = _scatter_group()
+    trunk = plant_material('Terragen trunk', TRUNK, s, hz, build.LAND_LIGHT_CAMERA_ONLY)
+    made = []
+    for i, F in enumerate(foliage):
+        name = _g(F, 'name', 'Foliage %d' % i)
+        kind = _g(F, 'kind', 'CONIFER')
+        leaves = plant_material('Terragen ' + name, tuple(_g(F, 'colour', (0.1, 0.2, 0.05))), s, hz,
+                                build.LAND_LIGHT_CAMERA_ONLY)
+        pc = bpy.data.collections.new('Terragen plants: ' + name)
+        for v in range(3 if kind != 'GRASS' else 2):
+            me = plant_mesh(kind, '%s %d' % (name, v), v)
+            me.materials.append(leaves)
+            me.materials.append(trunk)
+            ob = bpy.data.objects.new('%s %d' % (name, v), me)
+            pc.objects.link(ob)
+        fme = bpy.data.meshes.new(name + ' foliage')
+        fob = bpy.data.objects.new(coll.name + ' ' + name, fme)
+        coll.objects.link(fob)
+        mod = fob.modifiers.new('Foliage', 'NODES')
+        mod.node_group = ng
+        _set_input(mod, 'Terrain', ter)
+        _set_input(mod, 'Plants', pc)
+        if camera is not None:
+            _set_input(mod, 'Camera', camera)
+        _set_input(mod, 'Attribute', 'tg foliage %d' % i)
+        _set_input(mod, 'Per 100 m2', float(_g(F, 'density', 1.0)))
+        _set_input(mod, 'Height', float(_g(F, 'height', 1.0)))
+        _set_input(mod, 'Height variation', float(_g(F, 'height_var', 0.3)))
+        _set_input(mod, 'Max distance', float(_g(F, 'max_distance', 0.0)))
+        _set_input(mod, 'Seed', 17 + 31 * i)
+        fob['terragen_foliage_index'] = i
+        fob['terragen_plants'] = pc.name
+        made.append(fob)
+    ter['terragen_foliage'] = [_g(F, 'name', '') for F in foliage]
+    return made
+
+
+# ------------------------------------------------------------------ the panel
+def _foliage_objects(scene):
+    for ob in scene.objects:
+        if 'terragen_foliage_index' in ob:
+            yield ob
+
+
+def _live_mod(key, sock):
+    def upd(self, context):
+        sc = context.scene
+        i = list(sc.terragen_foliage).index(self) if self in list(sc.terragen_foliage) else -1
+        for ob in _foliage_objects(sc):
+            if ob['terragen_foliage_index'] == i:
+                for m in ob.modifiers:
+                    if m.type == 'NODES':
+                        _set_input(m, sock, float(getattr(self, key)))
+                ob.update_tag()
+    return upd
+
+
+def _live_rule(self, context):
+    sc = context.scene
+    ter = _terrain(sc)
+    if ter is None or 'terragen_foliage' not in ter:
+        return
+    try:
+        store_densities(ter, list(sc.terragen_foliage), _ground_layers(ter))
+    except Exception as e:                    # keep the panel usable
+        print('Terragen foliage:', e)
+        return
+    for ob in _foliage_objects(sc):
+        ob.update_tag()
+
+
+def _live_colour(self, context):
+    sc = context.scene
+    i = list(sc.terragen_foliage).index(self) if self in list(sc.terragen_foliage) else -1
+    for ob in _foliage_objects(sc):
+        if ob['terragen_foliage_index'] == i:
+            pc = bpy.data.collections.get(ob.get('terragen_plants', ''))
+            for p in (pc.objects if pc else ()):
+                m = p.data.materials[0] if p.data.materials else None
+                if m and m.node_tree:
+                    for n in m.node_tree.nodes:
+                        if n.label == 'tg foliage colour':
+                            n.outputs[0].default_value = (*self.colour, 1.0)
+
+
+def _terrain(scene):
+    for ob in scene.objects:
+        if 'terragen_foliage' in ob:
+            return ob
+    return None
+
+
+def _ground_layers(ter):
+    import json
+    try:
+        return json.loads(ter.get('terragen_layers_json', '[]'))
+    except ValueError:
+        return []
+
+
+class TerragenFoliageLayer(bpy.types.PropertyGroup):
+    name: StringProperty(name='Name', default='Plants')
+    kind: EnumProperty(name='Plant', items=KINDS, default='CONIFER',
+                       description='Which plant to scatter (changes with Rebuild)')
+    density: FloatProperty(name='Per 100 m²', default=3.0, min=0.0, soft_max=1000.0, update=_live_mod('density', 'Per 100 m2'),
+                           description='Plants per 100 square metres where the layer fully covers')
+    height: FloatProperty(name='Height', default=10.0, min=0.01, soft_max=60.0, unit='LENGTH',
+                          update=_live_mod('height', 'Height'), description="The plants' height, metres")
+    height_var: FloatProperty(name='Height variation', default=0.3, min=0.0, max=0.9,
+                              update=_live_mod('height_var', 'Height variation'),
+                              description='How much the height varies from plant to plant, as a share')
+    max_distance: FloatProperty(name='Out to', default=0.0, min=0.0, soft_max=5000.0, unit='LENGTH',
+                                update=_live_mod('max_distance', 'Max distance'),
+                                description='Only within this distance of the camera, metres (0: everywhere)')
+    colour: FloatVectorProperty(name='Colour', subtype='COLOR', size=3, min=0.0, max=1.0, default=(0.08, 0.15, 0.05),
+                                update=_live_colour)
+    grows_on: StringProperty(name='Grows on', default='grass', update=_live_rule,
+                             description='Ground cover layers it grows on: words in their names, comma separated '
+                                         '(empty: anywhere). It grows only where those layers show')
+    coverage: FloatProperty(name='Coverage', default=0.5, min=0.0, max=1.0, update=_live_rule,
+                            description='How much of the ground it covers, as the ground cover layers')
+    variation: FloatProperty(name='Variation', default=1.0, min=0.0, soft_max=4.0, update=_live_rule,
+                             description='Strength of the coverage noise: high gives sharp-edged woods and clearings')
+    origin: FloatVectorProperty(name='Noise origin', size=3, default=(0.0, 0.0, 0.0), update=_live_rule,
+                                description='Where its coverage noise starts: moves the woods and clearings')
+    alt_min_on: BoolProperty(name='Minimum height', default=False, update=_live_rule)
+    alt_max_on: BoolProperty(name='Maximum height', default=False, update=_live_rule)
+    alt_min: FloatProperty(name='Minimum', default=0.0, update=_live_rule, description='Lowest height, grid points')
+    alt_max: FloatProperty(name='Maximum', default=20.0, update=_live_rule, description='Highest height, grid points')
+    alt_fuzz_min: FloatProperty(name='Fuzz below', default=2.0, min=0.0, update=_live_rule)
+    alt_fuzz_max: FloatProperty(name='Fuzz above', default=2.0, min=0.0, update=_live_rule)
+    slope_min_on: BoolProperty(name='Minimum slope', default=False, update=_live_rule)
+    slope_max_on: BoolProperty(name='Maximum slope', default=False, update=_live_rule)
+    slope_min: FloatProperty(name='Minimum', default=0.0, min=0.0, update=_live_rule,
+                             description='Gentlest slope, rise over run (1 is 45 degrees)')
+    slope_max: FloatProperty(name='Maximum', default=0.7, min=0.0, update=_live_rule,
+                             description='Steepest slope, rise over run')
+    slope_fuzz_min: FloatProperty(name='Fuzz below', default=0.15, min=0.0, update=_live_rule)
+    slope_fuzz_max: FloatProperty(name='Fuzz above', default=0.15, min=0.0, update=_live_rule)
+
+
+def fill_defaults(scene):
+    scene.terragen_foliage.clear()
+    for D in DEFAULTS:
+        f = scene.terragen_foliage.add()
+        for k, v in D.items():
+            setattr(f, k, v)
+    scene.terragen_foliage_index = 0
+
+
+def layers_for_build(scene):
+    """The panel's foliage layers, or the defaults when the list is empty."""
+    if len(scene.terragen_foliage):
+        return [{p.identifier: (tuple(getattr(f, p.identifier)) if getattr(p, 'is_array', False) else getattr(f, p.identifier))
+                 for p in f.bl_rna.properties if p.identifier not in ('rna_type',)} for f in scene.terragen_foliage]
+    return [dict(D) for D in DEFAULTS]
+
+
+class TERRAGEN_OT_foliage_defaults(bpy.types.Operator):
+    """Fill the foliage list with the default trees, bushes and grass"""
+    bl_idname = 'terragen.foliage_defaults'
+    bl_label = 'Default Foliage'
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        fill_defaults(context.scene)
+        _live_rule(context.scene.terragen_foliage[0], context) if len(context.scene.terragen_foliage) else None
+        return {'FINISHED'}
+
+
+class TERRAGEN_OT_foliage_add(bpy.types.Operator):
+    """Add a foliage layer"""
+    bl_idname = 'terragen.foliage_add'
+    bl_label = 'Add Foliage Layer'
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        f = context.scene.terragen_foliage.add()
+        f.name = 'Plants %d' % len(context.scene.terragen_foliage)
+        context.scene.terragen_foliage_index = len(context.scene.terragen_foliage) - 1
+        return {'FINISHED'}
+
+
+class TERRAGEN_OT_foliage_remove(bpy.types.Operator):
+    """Remove the selected foliage layer (takes effect with Rebuild)"""
+    bl_idname = 'terragen.foliage_remove'
+    bl_label = 'Remove Foliage Layer'
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        sc = context.scene
+        if 0 <= sc.terragen_foliage_index < len(sc.terragen_foliage):
+            sc.terragen_foliage.remove(sc.terragen_foliage_index)
+            sc.terragen_foliage_index = max(0, sc.terragen_foliage_index - 1)
+        return {'FINISHED'}
+
+
+class TERRAGEN_UL_foliage(bpy.types.UIList):
+    def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
+        row = layout.row(align=True)
+        row.prop(item, 'colour', text='')
+        row.label(text='%s  (%s)' % (item.name, dict((k, n) for k, n, _ in KINDS)[item.kind]))
+
+
+class VIEW3D_PT_terragen_foliage(bpy.types.Panel):
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = 'Terragen'
+    bl_label = 'Foliage'
+
+    def draw(self, context):
+        sc = context.scene
+        lay = self.layout
+        lay.operator('terragen.foliage_defaults', icon='OUTLINER_OB_POINTCLOUD')
+        row = lay.row()
+        row.template_list('TERRAGEN_UL_foliage', '', sc, 'terragen_foliage', sc, 'terragen_foliage_index', rows=4)
+        col = row.column(align=True)
+        col.operator('terragen.foliage_add', text='', icon='ADD')
+        col.operator('terragen.foliage_remove', text='', icon='REMOVE')
+        fl = sc.terragen_foliage
+        i = sc.terragen_foliage_index
+        if 0 <= i < len(fl):
+            f = fl[i]
+            lay.use_property_split = True
+            lay.use_property_decorate = False
+            col = lay.column()
+            for k in ('name', 'kind', 'colour', 'density', 'height', 'height_var', 'max_distance', 'grows_on',
+                      'coverage', 'variation'):
+                col.prop(f, k)
+            box = lay.box().column()
+            box.label(text='Height (grid points)')
+            box.prop(f, 'alt_min_on')
+            sub = box.column(); sub.active = f.alt_min_on
+            sub.prop(f, 'alt_min'); sub.prop(f, 'alt_fuzz_min')
+            box.prop(f, 'alt_max_on')
+            sub = box.column(); sub.active = f.alt_max_on
+            sub.prop(f, 'alt_max'); sub.prop(f, 'alt_fuzz_max')
+            box = lay.box().column()
+            box.label(text='Slope (rise over run)')
+            box.prop(f, 'slope_min_on')
+            sub = box.column(); sub.active = f.slope_min_on
+            sub.prop(f, 'slope_min'); sub.prop(f, 'slope_fuzz_min')
+            box.prop(f, 'slope_max_on')
+            sub = box.column(); sub.active = f.slope_max_on
+            sub.prop(f, 'slope_max'); sub.prop(f, 'slope_fuzz_max')
+            lay.prop(f, 'origin')
+        lay.use_property_split = False
+        lay.separator()
+        lay.label(text='Turn on Foliage when importing or adding a landscape.')
+        lay.label(text='Changes show at once; new layers and plants with Rebuild.')
+        lay.operator('terragen.cover_rebuild', icon='FILE_REFRESH')
+
+
+CLASSES = (TerragenFoliageLayer, TERRAGEN_OT_foliage_defaults, TERRAGEN_OT_foliage_add, TERRAGEN_OT_foliage_remove,
+           TERRAGEN_UL_foliage, VIEW3D_PT_terragen_foliage)
+
+
+def register():
+    for c in CLASSES:
+        bpy.utils.register_class(c)
+    bpy.types.Scene.terragen_foliage = CollectionProperty(type=TerragenFoliageLayer)
+    bpy.types.Scene.terragen_foliage_index = IntProperty(default=0)
+
+
+def unregister():
+    del bpy.types.Scene.terragen_foliage_index
+    del bpy.types.Scene.terragen_foliage
+    for c in reversed(CLASSES):
+        bpy.utils.unregister_class(c)

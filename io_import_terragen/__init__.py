@@ -12,7 +12,7 @@ import bpy
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 from bpy_extras.io_utils import ImportHelper
 
-from . import build, cover, formats, landscape
+from . import build, cover, foliage, formats, landscape
 
 bl_info = {
     'name': 'Terragen Classic importer',
@@ -97,6 +97,9 @@ class IMPORT_SCENE_OT_terragen(bpy.types.Operator, ImportHelper):
     camera: BoolProperty(name='Camera', default=True)
     settings: BoolProperty(name='Render settings', default=True,
                            description='Image size and exposure from the world file')
+    foliage: BoolProperty(name='Foliage', default=False,
+                          description='Scatter trees, bushes and grass by the rules in the sidebar\'s Foliage list '
+                                      '(the defaults when it is empty)')
 
     def draw(self, context):
         lay = self.layout
@@ -127,6 +130,7 @@ class IMPORT_SCENE_OT_terragen(bpy.types.Operator, ImportHelper):
         col.prop(self, 'haze')
         col.prop(self, 'camera')
         col.prop(self, 'settings')
+        col.prop(self, 'foliage')
 
     def execute(self, context):
         picked = bpy.path.abspath(self.filepath)
@@ -159,7 +163,8 @@ class IMPORT_SCENE_OT_terragen(bpy.types.Operator, ImportHelper):
                            sky=self.sky, camera=self.camera, settings=self.settings, edge=self.edge,
                            bump_strength=self.bump_strength, haze=self.haze,
                            clouds=self.clouds, large=self.large, horizon_water=self.horizon_water,
-                           tiles=self.tiles)
+                           tiles=self.tiles,
+                           foliage=foliage.layers_for_build(context.scene) if self.foliage else None)
         cover.remember(made, 'import', self)
         if self.custom_cover and context.scene.terragen_cover:
             cover.mark_custom(made)
@@ -177,11 +182,13 @@ def register():
     bpy.utils.register_class(IMPORT_SCENE_OT_terragen)
     bpy.types.TOPBAR_MT_file_import.append(menu_func_import)
     cover.register()
+    foliage.register()
     landscape.register()
 
 
 def unregister():
     landscape.unregister()
+    foliage.unregister()
     cover.unregister()
     bpy.types.TOPBAR_MT_file_import.remove(menu_func_import)
     bpy.utils.unregister_class(IMPORT_SCENE_OT_terragen)

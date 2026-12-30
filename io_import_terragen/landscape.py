@@ -7,7 +7,7 @@ import os
 import bpy
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty
 
-from . import build, cover, formats, generate
+from . import build, cover, foliage, formats, generate
 
 PRESETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'presets')
 
@@ -100,6 +100,9 @@ class ADD_OT_terragen_landscape(bpy.types.Operator):
                                    "(turns on Large terrain; the generator's terrains join without a seam)")
     horizon_water: BoolProperty(name='Water to the horizon', default=False,
                                 description="The water reaches the horizon, curving with the planet, instead of ending with the terrain")
+    foliage: BoolProperty(name='Foliage', default=False,
+                          description="Scatter trees, bushes and grass by the rules in the sidebar's Foliage list "
+                                      '(the defaults when it is empty)')
 
     def draw(self, context):
         lay = self.layout
@@ -132,6 +135,7 @@ class ADD_OT_terragen_landscape(bpy.types.Operator):
         sub.prop(self, 'water_level')
         sub.prop(self, 'horizon_water')
         col.prop(self, 'clouds')
+        col.prop(self, 'foliage')
 
     def execute(self, context):
         settings = generate.Settings(realism=self.realism, smoothing=self.smoothing,
@@ -154,7 +158,8 @@ class ADD_OT_terragen_landscape(bpy.types.Operator):
         made = build.import_scene(context, terrain, layers, world, atmos, name=name, step=self.step,
                                   water='ON' if self.water else 'OFF', clouds='AUTO' if self.clouds else 'OFF',
                                   large=self.large, horizon_water=self.horizon_water,
-                                  tiles=self.tiles)
+                                  tiles=self.tiles,
+                                  foliage=foliage.layers_for_build(context.scene) if self.foliage else None)
         cover.remember(made, 'landscape', self)
         if self.surface == 'CUSTOM' and layers:
             cover.mark_custom(made)
