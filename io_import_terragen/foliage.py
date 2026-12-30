@@ -17,29 +17,39 @@ import bpy
 from bpy.props import (BoolProperty, CollectionProperty, EnumProperty, FloatProperty, FloatVectorProperty,
                        IntProperty, StringProperty)
 
-KINDS = [('CONIFER', 'Conifer', 'A cone-shaped evergreen tree'),
+KINDS = [('CONIFER', 'Spruce', 'An alpine spruce: whorls of drooping boughs on a broad cone'),
+         ('FIR', 'Fir', 'A subalpine fir: a narrow spire with level boughs'),
+         ('DWARF_PINE', 'Dwarf pine', 'Krummholz: low crooked mountain pine, wider than tall'),
          ('BROADLEAF', 'Broadleaf tree', 'A tree with a round crown'),
          ('BUSH', 'Bush', 'A low rounded shrub'),
-         ('GRASS', 'Grass tuft', 'A tuft of grass blades')]
+         ('GRASS', 'Grass tuft', 'A tuft of grass blades'),
+         ('SIMPLE_CONIFER', 'Simple conifer', 'Stacked cones: the first, plainer conifer')]
 
-# The defaults, chosen for a temperate scene (Terragen's GrassAndSnow and similar): per 100 m2,
-# metres.  grows_on: ground layers whose names contain any of these words (comma separated); empty
-# grows anywhere.
+# The defaults, chosen for alpine scenes like Terragen's GrassAndSnow: per 100 m2, metres.
+# grows_on: ground layers whose names contain any of these words (comma separated); empty grows
+# anywhere.  snow: how much of the snow on the ground around a plant lies on it.
 DEFAULTS = [
-    dict(name='Conifers', kind='CONIFER', density=3.0, height=14.0, height_var=0.35, coverage=0.6, variation=1.0,
-         origin=(1234.0, 5678.0, 0.0), grows_on='grass', max_distance=0.0, colour=(0.03, 0.065, 0.035),
-         slope_max_on=True, slope_max=1.3, slope_fuzz_max=0.2),
-    dict(name='Broadleaf trees', kind='BROADLEAF', density=1.5, height=11.0, height_var=0.3, coverage=0.5,
-         variation=1.0, origin=(8765.0, 4321.0, 0.0), grows_on='grass', max_distance=0.0, colour=(0.06, 0.10, 0.03),
-         slope_max_on=True, slope_max=1.0, slope_fuzz_max=0.15),
-    dict(name='Bushes', kind='BUSH', density=6.0, height=1.4, height_var=0.4, coverage=0.6, variation=1.0,
-         origin=(3141.0, 2718.0, 0.0), grows_on='grass', max_distance=800.0, colour=(0.06, 0.09, 0.035),
-         slope_max_on=True, slope_max=1.5, slope_fuzz_max=0.2),
-    dict(name='Grass tufts', kind='GRASS', density=250.0, height=0.45, height_var=0.4, coverage=0.75, variation=1.0,
-         origin=(1618.0, 1414.0, 0.0), grows_on='grass', max_distance=70.0, colour=(0.09, 0.15, 0.05)),
+    dict(name='Spruce', kind='CONIFER', density=3.0, height=20.0, height_var=0.4, coverage=0.6, variation=1.0,
+         origin=(1234.0, 5678.0, 0.0), grows_on='grass', max_distance=0.0, colour=(0.026, 0.045, 0.034),
+         slope_max_on=True, slope_max=1.3, slope_fuzz_max=0.2, snow=1.0),
+    dict(name='Fir', kind='FIR', density=1.5, height=15.0, height_var=0.35, coverage=0.5,
+         variation=1.0, origin=(8765.0, 4321.0, 0.0), grows_on='grass', max_distance=0.0, colour=(0.030, 0.050, 0.042),
+         slope_max_on=True, slope_max=1.1, slope_fuzz_max=0.15, snow=1.0),
+    dict(name='Dwarf pine', kind='DWARF_PINE', density=5.0, height=1.5, height_var=0.4, coverage=0.6, variation=1.0,
+         origin=(3141.0, 2718.0, 0.0), grows_on='grass', max_distance=1200.0, colour=(0.035, 0.058, 0.030),
+         slope_max_on=True, slope_max=1.6, slope_fuzz_max=0.2, snow=1.0),
+    dict(name='Grass tufts', kind='GRASS', density=250.0, height=0.4, height_var=0.4, coverage=0.75, variation=1.0,
+         origin=(1618.0, 1414.0, 0.0), grows_on='grass', max_distance=70.0, colour=(0.10, 0.13, 0.05), snow=0.5),
 ]
 TRUNK = (0.10, 0.07, 0.045)
 SHARE_LO, SHARE_HI = 0.25, 0.75   # how much of the ground layer must show for no plants, and for all
+SNOW_WORDS = ('snow', 'ice', 'glacier')   # ground layers that count as snow for the snow on plants
+LEAN_DEG = 3.0            # plants lean up to this many degrees
+INNER_SHADE = 0.3          # the colour at the trunk, inside the crown, over the colour at the tips
+SNOW_COLOUR = (0.85, 0.86, 0.9)
+SNOW_THRESHOLD = (1.3, 0.8)   # the upward tilt a bough's face needs for snow, with no snow on the ground and with all snow
+SNOW_MAX = 0.8                 # at most this share of an upturned face is snow, so some dark always shows
+SNOW_NOISE = 0.9               # how patchy the snow on the boughs is
 COLOUR_VAR = 0.25          # each plant's leaf colour varies by up to this share
 
 
@@ -192,34 +202,157 @@ def store_densities(ter, foliage, ground_layers):
     if ground_layers:
         ground = ([L.get('name', '') if isinstance(L, dict) else L.name for L in ground_layers],
                   ground_shares(ground_layers, gx, gy, alt, slope, tsize, octaves))
-    for i, F in enumerate(foliage):
-        d = density(F, ground, gx, gy, alt, slope, tsize, octaves).astype(np.float32)
-        nm = 'tg foliage %d' % i
+    def put(nm, d):
         a = me.attributes.get(nm)
         if a is None or a.domain != 'POINT' or a.data_type != 'FLOAT':
             if a is not None:
                 me.attributes.remove(a)
             a = me.attributes.new(nm, 'FLOAT', 'POINT')
-        a.data.foreach_set('value', d)
+        a.data.foreach_set('value', d.astype(np.float32))
+
+    for i, F in enumerate(foliage):
+        put('tg foliage %d' % i, density(F, ground, gx, gy, alt, slope, tsize, octaves))
+    # how much of the ground shows snow, for the snow on the plants
+    snow = np.zeros_like(gx)
+    if ground:
+        for nm, sh in zip(*ground):
+            if any(w in (nm or '').lower() for w in SNOW_WORDS):
+                snow += sh
+    put('tg snow', np.clip(snow, 0.0, 1.0))
     me.update()
 
 
 # ------------------------------------------------------------------ plants (meshes)
-def _mesh_from(name, parts):
-    """A mesh from (verts, faces, material index) parts."""
-    verts, faces, mats = [], [], []
-    for vs, fs, mi in parts:
+def _mesh_from(name, parts, smooth=True):
+    """A mesh from (verts, faces, material index[, depth per vertex]) parts.  depth, 0 at the
+    trunk to 1 at the outside of the crown, is kept as the point attribute 'tg depth' for the
+    material to darken the inside of the crown."""
+    verts, faces, mats, depth = [], [], [], []
+    for part in parts:
+        vs, fs, mi = part[:3]
+        dp = part[3] if len(part) > 3 else [1.0] * len(vs)
         o = len(verts)
         verts += vs
+        depth += dp
         for f in fs:
             faces.append(tuple(o + i for i in f))
             mats.append(mi)
     me = bpy.data.meshes.new(name)
     me.from_pydata(verts, [], faces)
     me.polygons.foreach_set('material_index', mats)
-    me.polygons.foreach_set('use_smooth', [True] * len(faces))
+    me.polygons.foreach_set('use_smooth', [smooth] * len(faces))
+    a = me.attributes.new('tg depth', 'FLOAT', 'POINT')
+    a.data.foreach_set('value', depth)
     me.update()
     return me
+
+
+# alpine conifers: (crown base, crown radius over height, whorls, branches per whorl, droop
+# at the bottom and top in degrees, profile exponent: under 1 bulges, over 1 a spire)
+CONIFER_SHAPES = {
+    'CONIFER': (0.08, 0.21, 40, 7, 40.0, 12.0, 0.95),   # Norway spruce: drooping boughs, broad base
+    'FIR': (0.12, 0.14, 38, 6, 22.0, 8.0, 1.1),         # subalpine fir: a narrow spire, level boughs
+}
+
+
+def _frond(base, az, length, droop, width, rnd, segs=4):
+    """One bough: a ragged, drooping strip out from the trunk, arched along its middle, with
+    side shoots that make its edge jagged.  Returns verts, faces and depth (0 in, 1 at the tip)."""
+    vs, fs, dp = [], [], []
+    ca, sa = math.cos(az), math.sin(az)
+    px, py = -sa, ca                                   # across the bough
+    bx, by, bz = base
+    prev = None
+    for k in range(segs + 1):
+        t = k / segs
+        r = length * t
+        z = bz - length * t * math.sin(math.radians(droop)) * (0.4 + 0.6 * t)   # bends down more at the end
+        z -= 0.04 * length * math.sin(math.pi * t) * rnd.random()
+        w = width * (1.0 - 0.85 * t) * (0.7 + 0.6 * rnd.random()) if k < segs else 0.0
+        if k % 2 == 1:
+            w *= 1.35                                  # side shoots
+        cx, cy = bx + ca * r, by + sa * r
+        ridge = 0.25 * w
+        row = [len(vs), len(vs) + 1, len(vs) + 2]
+        vs += [(cx + px * w, cy + py * w, z - ridge), (cx, cy, z + ridge * 0.6), (cx - px * w, cy - py * w, z - ridge)]
+        dp += [0.25 + 0.75 * t, 0.15 + 0.85 * t, 0.25 + 0.75 * t]
+        if prev is not None:
+            fs += [(prev[0], row[0], row[1], prev[1]), (prev[1], row[1], row[2], prev[2])]
+        prev = row
+    return vs, fs, dp
+
+
+def conifer_mesh(kind, name, variant):
+    """An alpine conifer 1 m tall: a thin trunk and whorls of ragged drooping boughs, shorter
+    towards the top, each tree a little different (gaps, a bent leader, uneven whorls)."""
+    import random
+    rnd = random.Random(variant * 104729 + 7)
+    base, rad, nwh, nbr, droop0, droop1, ex = CONIFER_SHAPES.get(kind, CONIFER_SHAPES['CONIFER'])
+    rad *= 0.85 + 0.3 * rnd.random()
+    base *= 0.7 + 0.6 * rnd.random()
+    parts = [(*_cone(0.014, 0.003, 0.0, 0.97, 6, cap=False), 1, None)]
+    parts[0] = (parts[0][0], parts[0][1], 1, [0.0] * len(parts[0][0]))
+    lean = (0.02 * (rnd.random() - 0.5), 0.02 * (rnd.random() - 0.5))
+    # a dark ragged core inside the boughs, so the crown does not show the sky through it
+    nc = 10
+    for ci in range(nc):
+        t0, t1 = ci / nc, (ci + 1.6) / nc
+        z0 = base + (0.97 - base) * t0
+        z1 = min(0.99, base + (0.97 - base) * t1)
+        rc = 0.6 * rad * (1.0 - t0) ** ex
+        if rc < 0.006:
+            break
+        vs, fs = _skirt(rc, z0, z1, 10, rnd)
+        parts.append((vs, fs, 0, [0.15] * (len(vs) - 2) + [0.3, 0.0]))
+    for wi in range(nwh):
+        t = (wi + 0.5 * rnd.random()) / nwh
+        z = base + (0.985 - base) * t
+        if rnd.random() < 0.05 and 0.2 < t < 0.8:
+            continue                                   # a gap where a whorl died back
+        r = rad * (1.0 - t) ** ex * (0.75 + 0.5 * rnd.random())
+        if r < 0.008:
+            continue
+        droop = droop0 + (droop1 - droop0) * t
+        off = rnd.random() * 2 * math.pi
+        n = max(3, nbr - (1 if t > 0.7 else 0) + rnd.randint(-1, 1))
+        cx, cy = lean[0] * t, lean[1] * t
+        for b in range(n):
+            az = off + 2 * math.pi * (b + 0.35 * rnd.random()) / n
+            L = r * (0.85 + 0.45 * rnd.random())
+            vs, fs, dp = _frond((cx, cy, z), az, L, droop * (0.8 + 0.4 * rnd.random()), 0.55 * L + 0.008, rnd)
+            parts.append((vs, fs, 0, dp))
+    # the leader
+    parts.append((*_skirt(0.012, 0.95, 1.0, 6, rnd), 0, None))
+    lp = parts[-1]
+    parts[-1] = (lp[0], lp[1], 0, [1.0] * len(lp[0]))
+    return _mesh_from(name, parts, smooth=False)
+
+
+def dwarf_pine_mesh(name, variant):
+    """Krummholz (dwarf mountain pine): several low crooked stems fanning out, each with tufts
+    of needles, lying wider than tall."""
+    import random
+    rnd = random.Random(variant * 7121 + 3)
+    parts = []
+    for st in range(4 + variant % 3):
+        az = rnd.random() * 2 * math.pi
+        L = 0.6 + 0.5 * rnd.random()
+        x1, y1 = L * math.cos(az), L * math.sin(az)
+        h = 0.55 + 0.45 * rnd.random()
+        for k in range(5):
+            t = (k + 1) / 5.0
+            cx, cy, cz = x1 * t, y1 * t, h * math.sin(math.pi * 0.5 * t) * (0.6 + 0.4 * rnd.random())
+            if k % 2 == 1:
+                # a dense clump of needles round the stem
+                vs, fs = _blob(0.16 + 0.08 * rnd.random(), 0.0, 1.2, 1.2, 0.8, rings=4, segs=6, wobble=0.3,
+                               seed=variant * 31 + st * 7 + k)
+                parts.append(([(x + cx, y + cy, z + cz) for x, y, z in vs], fs, 0, [0.5] * len(vs)))
+            for b in range(3):
+                a2 = az + (rnd.random() - 0.5) * 2.2
+                l2 = 0.22 + 0.18 * rnd.random()
+                vs, fs, dp = _frond((cx, cy, cz), a2, l2, -20.0 + 40.0 * rnd.random(), 0.5 * l2, rnd, segs=3)
+                parts.append((vs, fs, 0, dp))
+    return _mesh_from(name, parts, smooth=False)
 
 
 def _cone(r0, r1, z0, z1, n=8, cap=True):
@@ -280,7 +413,11 @@ def plant_mesh(kind, name, variant=0):
     """A plant 1 m tall (the modifier scales it); material 0 leaves, 1 trunk."""
     import random
     rnd = random.Random(variant * 7919 + 13)
-    if kind == 'CONIFER':
+    if kind in CONIFER_SHAPES:
+        return conifer_mesh(kind, name, variant)
+    if kind == 'DWARF_PINE':
+        return dwarf_pine_mesh(name, variant)
+    if kind == 'SIMPLE_CONIFER':
         parts = [(*_cone(0.03, 0.02, 0.0, 0.3, 6), 1)]
         tiers = 5 + variant % 3
         for t in range(tiers):
@@ -315,7 +452,7 @@ def plant_mesh(kind, name, variant=0):
 
 
 # ------------------------------------------------------------------ materials
-def plant_material(name, colour, s, hz, light_camera_only=True):
+def plant_material(name, colour, s, hz, light_camera_only=True, snow=True):
     """Leaves (or trunk) lit by the scene's sun lamp (Cycles, with shadows) plus the engine's sky
     light worked out in the shader, through the engine's haze, as the terrain."""
     from . import build
@@ -344,6 +481,32 @@ def plant_material(name, colour, s, hz, light_camera_only=True):
     T.link(colour_s, mot.inputs[0])
     T.link(T.math('ADD', T.math('MULTIPLY', T.math('SUBTRACT', _out(nz, 'Fac'), 0.5), 1.2), 1.0), _in(mot, 'Scale'))
     colour_s = mot.outputs[0]
+    # darker inside the crown, where the boughs shade each other: 'tg depth' runs from 0 at the
+    # trunk to 1 at the tips
+    dep = T.node('ShaderNodeAttribute'); dep.attribute_name = 'tg depth'
+    dk = T.node('ShaderNodeVectorMath', operation='SCALE')
+    T.link(colour_s, dk.inputs[0])
+    T.link(T.math('ADD', T.math('MULTIPLY', T.math('POWER', T.math('MAXIMUM', _out(dep, 'Fac'), 0.0), 0.8), 1.0 - INNER_SHADE), INNER_SHADE),
+           _in(dk, 'Scale'))
+    colour_s = dk.outputs[0]
+    if snow:
+        # snow on the boughs' upper sides, more and further down them the more snow lies on the
+        # ground around the plant ('tg plant snow', from the scene's own snow layer)
+        ps = T.node('ShaderNodeAttribute'); ps.attribute_type = 'INSTANCER'; ps.attribute_name = 'tg plant snow'
+        amt = T.math('MINIMUM', T.math('MAXIMUM', _out(ps, 'Fac'), 0.0), 1.0)
+        g2 = T.node('ShaderNodeNewGeometry')
+        nsep = T.node('ShaderNodeSeparateXYZ'); T.link(g2.outputs['Normal'], nsep.inputs[0])
+        nz2 = T.node('ShaderNodeTexNoise'); T.link(tc.outputs['Object'], nz2.inputs['Vector'])
+        _in(nz2, 'Scale').default_value = 30.0
+        up = T.math('ADD', nsep.outputs[2], T.math('MULTIPLY', T.math('SUBTRACT', _out(nz2, 'Fac'), 0.5), SNOW_NOISE))
+        thr = T.math('SUBTRACT', SNOW_THRESHOLD[0], T.math('MULTIPLY', amt, SNOW_THRESHOLD[0] - SNOW_THRESHOLD[1]))
+        x = T.math('ADD', T.math('DIVIDE', T.math('SUBTRACT', up, thr), 0.2), 0.5, clamp=True)
+        msk = T.math('MULTIPLY', T.math('MULTIPLY', x, x), T.math('SUBTRACT', 3.0, T.math('MULTIPLY', x, 2.0)))
+        # on the outer boughs, not in the dark core
+        xd = T.math('DIVIDE', T.math('SUBTRACT', _out(dep, 'Fac'), 0.35), 0.35, clamp=True)
+        msk = T.math('MULTIPLY', msk, T.math('MULTIPLY', T.math('MULTIPLY', xd, xd), T.math('SUBTRACT', 3.0, T.math('MULTIPLY', xd, 2.0))))
+        msk = T.math('MULTIPLY', msk, T.math('MINIMUM', T.math('MULTIPLY', amt, 2.0), SNOW_MAX))
+        colour_s = T.mix_rgb(msk, colour_s, SNOW_COLOUR)
     HZ = build._haze_nodes(T, hz) if hz and hz.get('engine') else None
     if HZ:
         colour_s = build.tint(T, colour_s, HZ)
@@ -377,7 +540,7 @@ def _in(node, name):
 
 # ------------------------------------------------------------------ the scattering (geometry nodes)
 def _scatter_group():
-    name = 'Terragen foliage scatter'
+    name = 'Terragen foliage scatter 2'
     ng = bpy.data.node_groups.get(name)
     if ng is not None:
         return ng
@@ -388,7 +551,7 @@ def _scatter_group():
                      ('Camera', 'NodeSocketObject'), ('Attribute', 'NodeSocketString'),
                      ('Per 100 m2', 'NodeSocketFloat'), ('Height', 'NodeSocketFloat'),
                      ('Height variation', 'NodeSocketFloat'), ('Max distance', 'NodeSocketFloat'),
-                     ('Seed', 'NodeSocketInt')):
+                     ('Seed', 'NodeSocketInt'), ('Snow', 'NodeSocketFloat')):
         io.new_socket(nm, in_out='INPUT', socket_type=kind)
     io.new_socket('Geometry', in_out='OUTPUT', socket_type='NodeSocketGeometry')
     N, L = ng.nodes, ng.links
@@ -443,6 +606,13 @@ def _scatter_group():
     L.new(mth('ADD', gi.outputs['Seed'], 1.0), rz.inputs['Seed'])
     eul = N.new('ShaderNodeCombineXYZ')
     L.new(_out(rz, 'Value', 'FLOAT'), eul.inputs[2])
+    # and leaning a few degrees, as trees on a slope do
+    for ax, sd in ((0, 5.0), (1, 6.0)):
+        rl = N.new('FunctionNodeRandomValue'); rl.data_type = 'FLOAT'
+        _in_id(rl, 'Min_001', 'Min').default_value = -math.radians(LEAN_DEG)
+        _in_id(rl, 'Max_001', 'Max').default_value = math.radians(LEAN_DEG)
+        L.new(mth('ADD', gi.outputs['Seed'], sd), rl.inputs['Seed'])
+        L.new(_out(rl, 'Value', 'FLOAT'), eul.inputs[ax])
     rot_in = inst.inputs['Rotation']
     if 'FunctionNodeEulerToRotation' in dir(bpy.types) or True:
         try:
@@ -459,7 +629,23 @@ def _scatter_group():
     sc = mth('MULTIPLY', gi.outputs['Height'],
               mth('MAXIMUM', mth('ADD', 1.0, mth('MULTIPLY', _out(rs, 'Value', 'FLOAT'), gi.outputs['Height variation'])), 0.1))
     L.new(sc, inst.inputs['Scale'])
-    L.new(inst.outputs[0], go.inputs[0])
+    # the snow on the ground where each plant stands, times the layer's Snow, for its material
+    sat = N.new('GeometryNodeInputNamedAttribute'); sat.data_type = 'FLOAT'
+    sat.inputs['Name'].default_value = 'tg snow'
+    cap = N.new('GeometryNodeCaptureAttribute')
+    try:
+        cap.capture_items.new('FLOAT', 'snow')
+    except (AttributeError, TypeError):
+        cap.data_type = 'FLOAT'
+    L.new(dist_pts.outputs['Points'], cap.inputs[0])
+    L.new(_out(sat, 'Attribute'), cap.inputs[1])
+    L.new(cap.outputs[0], inst.inputs['Points'])
+    st = N.new('GeometryNodeStoreNamedAttribute')
+    st.data_type = 'FLOAT'; st.domain = 'INSTANCE'
+    st.inputs['Name'].default_value = 'tg plant snow'
+    L.new(inst.outputs[0], st.inputs['Geometry'])
+    L.new(mth('MULTIPLY', cap.outputs[1], gi.outputs['Snow']), _in_named(st, 'Value'))
+    L.new(st.outputs[0], go.inputs[0])
     return ng
 
 
@@ -471,6 +657,13 @@ def _out(node, name, dtype=None):
         if s.name == name and (dtype is None or s.type == dtype):
             return s
     return node.outputs[0]
+
+
+def _in_named(node, name):
+    for s_ in node.inputs:
+        if s_.name == name and s_.enabled:
+            return s_
+    return node.inputs[name]
 
 
 def _in_id(node, ident, name):
@@ -505,7 +698,7 @@ def grow(context, coll, ter, foliage, ground_layers, s, hz, camera=None, sun=Non
     from . import build
     store_densities(ter, foliage, ground_layers)
     ng = _scatter_group()
-    trunk = plant_material('Terragen trunk', TRUNK, s, hz, build.LAND_LIGHT_CAMERA_ONLY)
+    trunk = plant_material('Terragen trunk', TRUNK, s, hz, build.LAND_LIGHT_CAMERA_ONLY, snow=False)
     made = []
     for i, F in enumerate(foliage):
         name = _g(F, 'name', 'Foliage %d' % i)
@@ -513,7 +706,7 @@ def grow(context, coll, ter, foliage, ground_layers, s, hz, camera=None, sun=Non
         leaves = plant_material('Terragen ' + name, tuple(_g(F, 'colour', (0.1, 0.2, 0.05))), s, hz,
                                 build.LAND_LIGHT_CAMERA_ONLY)
         pc = bpy.data.collections.new('Terragen plants: ' + name)
-        for v in range(3 if kind != 'GRASS' else 2):
+        for v in range(6 if kind in ('CONIFER', 'FIR', 'DWARF_PINE') else (3 if kind != 'GRASS' else 2)):
             me = plant_mesh(kind, '%s %d' % (name, v), v)
             me.materials.append(leaves)
             me.materials.append(trunk)
@@ -534,6 +727,7 @@ def grow(context, coll, ter, foliage, ground_layers, s, hz, camera=None, sun=Non
         _set_input(mod, 'Height variation', float(_g(F, 'height_var', 0.3)))
         _set_input(mod, 'Max distance', float(_g(F, 'max_distance', 0.0)))
         _set_input(mod, 'Seed', 17 + 31 * i)
+        _set_input(mod, 'Snow', float(_g(F, 'snow', 1.0)))
         fob['terragen_foliage_index'] = i
         fob['terragen_plants'] = pc.name
         made.append(fob)
@@ -620,6 +814,9 @@ class TerragenFoliageLayer(bpy.types.PropertyGroup):
                                 description='Only within this distance of the camera, metres (0: everywhere)')
     colour: FloatVectorProperty(name='Colour', subtype='COLOR', size=3, min=0.0, max=1.0, default=(0.08, 0.15, 0.05),
                                 update=_live_colour)
+    snow: FloatProperty(name='Snow', default=1.0, min=0.0, soft_max=2.0, update=_live_mod('snow', 'Snow'),
+                        description='How much of the snow on the ground around a plant lies on it '
+                                    '(from the ground cover layers named snow, ice or glacier)')
     grows_on: StringProperty(name='Grows on', default='grass', update=_live_rule,
                              description='Ground cover layers it grows on: words in their names, comma separated '
                                          '(empty: anywhere). It grows only where those layers show')
@@ -730,7 +927,7 @@ class VIEW3D_PT_terragen_foliage(bpy.types.Panel):
             lay.use_property_split = True
             lay.use_property_decorate = False
             col = lay.column()
-            for k in ('name', 'kind', 'colour', 'density', 'height', 'height_var', 'max_distance', 'grows_on',
+            for k in ('name', 'kind', 'colour', 'snow', 'density', 'height', 'height_var', 'max_distance', 'grows_on',
                       'coverage', 'variation'):
                 col.prop(f, k)
             box = lay.box().column()
