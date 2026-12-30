@@ -12,7 +12,7 @@ import bpy
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 from bpy_extras.io_utils import ImportHelper
 
-from . import build, cover, foliage, formats, landscape
+from . import build, cover, foliage, formats, landscape, water_anim
 
 bl_info = {
     'name': 'Terragen Classic importer',
@@ -183,11 +183,13 @@ def register():
     bpy.types.TOPBAR_MT_file_import.append(menu_func_import)
     cover.register()
     foliage.register()
+    water_anim.register()
     landscape.register()
 
 
 def unregister():
     landscape.unregister()
+    water_anim.unregister()
     foliage.unregister()
     cover.unregister()
     bpy.types.TOPBAR_MT_file_import.remove(menu_func_import)

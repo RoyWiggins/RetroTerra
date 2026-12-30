@@ -185,6 +185,18 @@ python examples/sweep_cover.py frames 720 405 24 32
 python examples/make_video.py frames cover_sweep.mp4 --plain 10
 ```
 
+### Moving water
+
+The sidebar's **Water** panel (N, Terragen tab) sets the waves moving: tick **Animate water**,
+and the frames of an animation show them running before the wind. Terragen 0.9's water is still
+(its waves are a fixed sum of noise, with no time in them), so this is new rather than ported:
+each of the waves' octaves drifts at the speed of real deep-water waves of its length (long swells
+faster than short ripples) times **Speed** (1 by default), each in its own direction within 45
+degrees of the **Wind heading** (the way the waves run, in degrees from east: 225 by default,
+toward the south-west). As the octaves move
+apart the surface changes shape as it goes instead of sliding as one pattern. Unticked, the water
+renders exactly as before. The animation does not loop.
+
 ### Foliage
 
 ![Snowy spruce over a lake: seed 7, GrassAndSnow2, the default foliage](examples/renders/foliage_lake.jpg)

@@ -1426,15 +1426,22 @@ def _wave_gradient_image():
 def _engine_waves_group(T, name, x, y, lim):
     """The engine's wave_noise at (x, y) in wave sizes, octaves while 1.7^k <= lim, as nodes in a
     group of their own: Perlin's noise on the plane z = 0 from the engine's gradient table (one
-    lattice cell: four gradients, s-curves t^2 (3 - 2 t))."""
+    lattice cell: four gradients, s-curves t^2 (3 - 2 t)).  With the water animated (the
+    sidebar's Water panel, water_anim.py), each octave drifts at the speed of deep-water waves of
+    its length, in a direction of its own near the wind's; at speed 0 the waves are the engine's."""
     import numpy as np
     G = T.group(name, [('x', 'FLOAT', x), ('y', 'FLOAT', y), ('lim', 'FLOAT', lim)])
     img = _wave_gradient_image()
+    from . import water_anim
+    drift = water_anim.drift_nodes(G, _WAVE.get('size', 1.0))
     waves = None
     f = np.float32(1.0)
     for k in range(WATER_OCTAVES):
         fk = float(f)
         xf, yf = G.math('MULTIPLY', G.inp['x'], fk), G.math('MULTIPLY', G.inp['y'], fk)
+        if drift is not None:
+            dx, dy = drift(k, fk)
+            xf, yf = G.math('ADD', xf, dx), G.math('ADD', yf, dy)
         bx, by = G.math('FLOOR', xf), G.math('FLOOR', yf)
         fx, fy = G.math('SUBTRACT', xf, bx), G.math('SUBTRACT', yf, by)
 
@@ -1465,6 +1472,7 @@ def _engine_waves_group(T, name, x, y, lim):
     return G.finish([('waves', waves)])['waves']
 
 
+_WAVE = {}                    # the water being built: its wave size, metres
 _TILE = None                  # while a tiling scene is built: the terrain's period (cells across, x and y)
 TILE_SHADOW_PAD = 1024        # tiling: grid points of the terrain padded round itself for the shadow maps
 
@@ -1540,6 +1548,7 @@ def build_water(name, terrain, s, collection, haze=None, pixel_angle=None, horiz
     wcol = tuple(s['water_colour'])
     ws = max(s['wave_size'], 1e-3)
     amp = s['wave_amp']
+    _WAVE['size'] = ws                   # for the waves' drift when animated (water_anim.py)
     tc = T.node('ShaderNodeTexCoord', (-1600, 0))
     sep = T.node('ShaderNodeSeparateXYZ', (-1400, 0))
     T.link(tc.outputs['Object'], sep.inputs[0])
