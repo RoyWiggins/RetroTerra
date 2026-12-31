@@ -45,6 +45,8 @@ TRUNK = (0.10, 0.07, 0.045)
 SHARE_LO, SHARE_HI = 0.25, 0.75   # how much of the ground layer must show for no plants, and for all
 SNOW_WORDS = ('snow', 'ice', 'glacier')   # ground layers that count as snow for the snow on plants
 PLANT_SHAPES = 12        # trees of each kind, each with its own outline
+CROWN_BRIGHT = 1.0        # the detailed trees' needles over the colour of ours (matched by eye and measure)
+CROWN_SNOW_UP = (0.1, 1.5)   # the detailed trees: 'up' for snow = a + b x how open the shoot is above
 WATER_MARGIN = 0.3        # metres above the water a plant must stand
 LEAN_DEG = 3.0            # plants lean up to this many degrees
 INNER_SHADE = 0.3          # the colour at the trunk, inside the crown, over the colour at the tips
@@ -497,9 +499,11 @@ def plant_mesh(kind, name, variant=0):
 
 
 # ------------------------------------------------------------------ materials
-def plant_material(name, colour, s, hz, light_camera_only=True, snow=True):
+def plant_material(name, colour, s, hz, light_camera_only=True, snow=True, crown=False):
     """Leaves (or trunk) lit by the scene's sun lamp (Cycles, with shadows) plus the engine's sky
-    light worked out in the shader, through the engine's haze, as the terrain."""
+    light worked out in the shader, through the engine's haze, as the terrain.  crown: for the
+    detailed trees (mtree_near.py): the needles shade by the crown's normal ('tg nrm') and the
+    snow lies where nothing is above them ('tg exposed')."""
     from . import build
     m = build._new_material(name)
     T = build._Tree(m.node_tree)
@@ -534,6 +538,16 @@ def plant_material(name, colour, s, hz, light_camera_only=True, snow=True):
     T.link(T.math('ADD', T.math('MULTIPLY', T.math('POWER', T.math('MAXIMUM', _out(dep, 'Fac'), 0.0), 0.8), 1.0 - INNER_SHADE), INNER_SHADE),
            _in(dk, 'Scale'))
     colour_s = dk.outputs[0]
+    crown_n = None
+    if crown:
+        cn = T.node('ShaderNodeAttribute'); cn.attribute_name = 'tg nrm'
+        vt = T.node('ShaderNodeVectorTransform'); vt.vector_type = 'NORMAL'; vt.convert_from = 'OBJECT'; vt.convert_to = 'WORLD'
+        T.link(cn.outputs['Vector'], vt.inputs[0])
+        nn = T.node('ShaderNodeVectorMath', operation='NORMALIZE'); T.link(vt.outputs[0], nn.inputs[0])
+        crown_n = nn.outputs[0]
+        bright = T.node('ShaderNodeVectorMath', operation='SCALE'); T.link(colour_s, bright.inputs[0])
+        _in(bright, 'Scale').default_value = CROWN_BRIGHT
+        colour_s = bright.outputs[0]
     if snow:
         # snow on the boughs' upper sides, more and further down them the more snow lies on the
         # ground around the plant ('tg plant snow', from the scene's own snow layer)
@@ -543,7 +557,14 @@ def plant_material(name, colour, s, hz, light_camera_only=True, snow=True):
         nsep = T.node('ShaderNodeSeparateXYZ'); T.link(g2.outputs['Normal'], nsep.inputs[0])
         nz2 = T.node('ShaderNodeTexNoise'); T.link(tc.outputs['Object'], nz2.inputs['Vector'])
         _in(nz2, 'Scale').default_value = 30.0
-        up = T.math('ADD', nsep.outputs[2], T.math('MULTIPLY', T.math('SUBTRACT', _out(nz2, 'Fac'), 0.5), SNOW_NOISE))
+        if crown:
+            # open to the sky stands in for a face turned up: snow in clumps on the boughs' tops
+            ex = T.node('ShaderNodeAttribute'); ex.attribute_name = 'tg exposed'
+            _in(nz2, 'Scale').default_value = 25.0
+            up = T.math('ADD', T.math('ADD', CROWN_SNOW_UP[0], T.math('MULTIPLY', _out(ex, 'Fac'), CROWN_SNOW_UP[1])),
+                        T.math('MULTIPLY', T.math('SUBTRACT', _out(nz2, 'Fac'), 0.5), SNOW_NOISE * 1.4))
+        else:
+            up = T.math('ADD', nsep.outputs[2], T.math('MULTIPLY', T.math('SUBTRACT', _out(nz2, 'Fac'), 0.5), SNOW_NOISE))
         thr = T.math('SUBTRACT', SNOW_THRESHOLD[0], T.math('MULTIPLY', amt, SNOW_THRESHOLD[0] - SNOW_THRESHOLD[1]))
         x = T.math('ADD', T.math('DIVIDE', T.math('SUBTRACT', up, thr), 0.2), 0.5, clamp=True)
         msk = T.math('MULTIPLY', T.math('MULTIPLY', x, x), T.math('SUBTRACT', 3.0, T.math('MULTIPLY', x, 2.0)))
@@ -559,10 +580,12 @@ def plant_material(name, colour, s, hz, light_camera_only=True, snow=True):
         colour_s = build.tint(T, colour_s, HZ)
     bsdf = T.node('ShaderNodeBsdfDiffuse')
     T.link(colour_s, bsdf.inputs['Color'])
+    if crown_n is not None:
+        T.link(crown_n, bsdf.inputs['Normal'])
     lit = bsdf.outputs[0]
     if s is not None and build.ANALYTIC_AMBIENT:
         geo = T.node('ShaderNodeNewGeometry')
-        amb = build.ambient(T, s, colour_s, geo.outputs['Normal'])
+        amb = build.ambient(T, s, colour_s, crown_n if crown_n is not None else geo.outputs['Normal'])
         if light_camera_only:
             mx = T.node('ShaderNodeMixShader')
             T.link(T.node('ShaderNodeLightPath').outputs['Is Diffuse Ray'], mx.inputs[0])
@@ -587,7 +610,7 @@ def _in(node, name):
 
 # ------------------------------------------------------------------ the scattering (geometry nodes)
 def _scatter_group():
-    name = 'Terragen foliage scatter 3'
+    name = 'Terragen foliage scatter 4'
     ng = bpy.data.node_groups.get(name)
     if ng is not None:
         return ng
@@ -599,7 +622,8 @@ def _scatter_group():
                      ('Per 100 m2', 'NodeSocketFloat'), ('Height', 'NodeSocketFloat'),
                      ('Height variation', 'NodeSocketFloat'), ('Max distance', 'NodeSocketFloat'),
                      ('Seed', 'NodeSocketInt'), ('Snow', 'NodeSocketFloat'),
-                     ('Water', 'NodeSocketObject'), ('Water level', 'NodeSocketFloat')):
+                     ('Water', 'NodeSocketObject'), ('Water level', 'NodeSocketFloat'),
+                     ('Near plants', 'NodeSocketCollection'), ('Near distance', 'NodeSocketFloat')):
         io.new_socket(nm, in_out='INPUT', socket_type=kind)
     io.new_socket('Geometry', in_out='OUTPUT', socket_type='NodeSocketGeometry')
     N, L = ng.nodes, ng.links
@@ -697,11 +721,32 @@ def _scatter_group():
     L.new(wet, dry.inputs['Selection'])
     L.new(dry.outputs[0], cap.inputs[0])
     L.new(_out(sat, 'Attribute'), cap.inputs[1])
-    L.new(cap.outputs[0], inst.inputs['Points'])
+    # within Near distance of the camera the plants come from Near plants (the detailed trees,
+    # mtree_near.py), on the same points, turned and sized the same
+    cd = N.new('ShaderNodeVectorMath'); cd.operation = 'DISTANCE'
+    L.new(N.new('GeometryNodeInputPosition').outputs[0], cd.inputs[0]); L.new(cam.outputs['Location'], cd.inputs[1])
+    isnear = mth('LESS_THAN', cd.outputs['Value'], gi.outputs['Near distance'])
+    sep = N.new('GeometryNodeSeparateGeometry'); sep.domain = 'POINT'
+    L.new(cap.outputs[0], sep.inputs['Geometry']); L.new(isnear, sep.inputs['Selection'])
+    L.new(sep.outputs['Inverted'], inst.inputs['Points'])
+    ncol = N.new('GeometryNodeCollectionInfo')
+    ncol.transform_space = 'ORIGINAL'
+    L.new(gi.outputs['Near plants'], ncol.inputs['Collection'])
+    ncol.inputs['Separate Children'].default_value = True
+    ncol.inputs['Reset Children'].default_value = True
+    inst2 = N.new('GeometryNodeInstanceOnPoints')
+    inst2.inputs['Pick Instance'].default_value = True
+    L.new(sep.outputs['Selection'], inst2.inputs['Points'])
+    L.new(ncol.outputs[0], inst2.inputs['Instance'])
+    for lk in list(L):
+        if lk.to_node == inst and lk.to_socket.name not in ('Points', 'Instance'):
+            L.new(lk.from_socket, inst2.inputs[lk.to_socket.name])
+    both = N.new('GeometryNodeJoinGeometry')
+    L.new(inst2.outputs[0], both.inputs[0]); L.new(inst.outputs[0], both.inputs[0])
     st = N.new('GeometryNodeStoreNamedAttribute')
     st.data_type = 'FLOAT'; st.domain = 'INSTANCE'
     st.inputs['Name'].default_value = 'tg plant snow'
-    L.new(inst.outputs[0], st.inputs['Geometry'])
+    L.new(both.outputs[0], st.inputs['Geometry'])
     L.new(mth('MULTIPLY', cap.outputs[1], gi.outputs['Snow']), _in_named(st, 'Value'))
     L.new(st.outputs[0], go.inputs[0])
     return ng
@@ -753,7 +798,7 @@ def _g(F, k, d=None):
 def grow(context, coll, ter, foliage, ground_layers, s, hz, camera=None, sun=None, water=None):
     """Make the foliage objects for the terrain object ter in collection coll.  foliage: dicts
     (DEFAULTS) or the panel's layers.  Returns the foliage objects."""
-    from . import build
+    from . import build, mtree_near
     store_densities(ter, foliage, ground_layers)
     ng = _scatter_group()
     trunk = plant_material('Terragen trunk', TRUNK, s, hz, build.LAND_LIGHT_CAMERA_ONLY, snow=False)
@@ -770,6 +815,17 @@ def grow(context, coll, ter, foliage, ground_layers, s, hz, camera=None, sun=Non
             me.materials.append(trunk)
             ob = bpy.data.objects.new('%s %d' % (name, v), me)
             pc.objects.link(ob)
+        near_pc = None
+        near_d = float(getattr(context.scene, 'terragen_near_trees', mtree_near.NEAR_DISTANCE))
+        if kind in mtree_near.SPECS and near_d > 0 and mtree_near.available():
+            nleaves = plant_material('Terragen near ' + name, tuple(_g(F, 'colour', (0.1, 0.2, 0.05))), s, hz,
+                                     build.LAND_LIGHT_CAMERA_ONLY, crown=True)
+            near_pc = bpy.data.collections.new('Terragen near plants: ' + name)
+            for v in range(mtree_near.VARIANTS):
+                me = mtree_near.tree_mesh(kind, 'Near %s %d' % (name, v), v)
+                me.materials.append(nleaves)
+                me.materials.append(trunk)
+                near_pc.objects.link(bpy.data.objects.new('Near %s %d' % (name, v), me))
         fme = bpy.data.meshes.new(name + ' foliage')
         fob = bpy.data.objects.new(coll.name + ' ' + name, fme)
         coll.objects.link(fob)
@@ -786,6 +842,10 @@ def grow(context, coll, ter, foliage, ground_layers, s, hz, camera=None, sun=Non
         _set_input(mod, 'Max distance', float(_g(F, 'max_distance', 0.0)))
         _set_input(mod, 'Seed', 17 + 31 * i)
         _set_input(mod, 'Snow', float(_g(F, 'snow', 1.0)))
+        if near_pc is not None:
+            _set_input(mod, 'Near plants', near_pc)
+            _set_input(mod, 'Near distance', near_d)
+            fob['terragen_near_plants'] = near_pc.name
         if water is not None:
             _set_input(mod, 'Water', water)
             _set_input(mod, 'Water level', float(s['water_level']))
@@ -968,6 +1028,14 @@ class TERRAGEN_UL_foliage(bpy.types.UIList):
         row.label(text='%s  (%s)' % (item.name, dict((k, n) for k, n, _ in KINDS)[item.kind]))
 
 
+def _near_update(self, context):
+    for ob in _foliage_objects(context.scene):
+        for m in ob.modifiers:
+            if m.type == 'NODES' and 'terragen_near_plants' in ob:
+                _set_input(m, 'Near distance', float(self.terragen_near_trees))
+        ob.update_tag()
+
+
 class VIEW3D_PT_terragen_foliage(bpy.types.Panel):
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
@@ -978,6 +1046,11 @@ class VIEW3D_PT_terragen_foliage(bpy.types.Panel):
         sc = context.scene
         lay = self.layout
         lay.operator('terragen.foliage_defaults', icon='OUTLINER_OB_POINTCLOUD')
+        from . import mtree_near
+        if mtree_near.available():
+            lay.prop(sc, 'terragen_near_trees')
+        else:
+            lay.label(text='Install Modular Tree for detailed near trees', icon='INFO')
         row = lay.row()
         row.template_list('TERRAGEN_UL_foliage', '', sc, 'terragen_foliage', sc, 'terragen_foliage_index', rows=4)
         col = row.column(align=True)
@@ -1026,9 +1099,14 @@ def register():
         bpy.utils.register_class(c)
     bpy.types.Scene.terragen_foliage = CollectionProperty(type=TerragenFoliageLayer)
     bpy.types.Scene.terragen_foliage_index = IntProperty(default=0)
+    bpy.types.Scene.terragen_near_trees = FloatProperty(
+        name='Detailed trees within', default=100.0, min=0.0, soft_max=500.0, unit='LENGTH', update=_near_update,
+        description='Spruce and fir closer than this to the camera are grown in detail with Modular Tree, '
+                    'when that extension is installed (0: never)')
 
 
 def unregister():
+    del bpy.types.Scene.terragen_near_trees
     del bpy.types.Scene.terragen_foliage_index
     del bpy.types.Scene.terragen_foliage
     for c in reversed(CLASSES):

@@ -252,6 +252,14 @@ snow and the rule's settings change at once; a new layer or a new plant takes **
 Landscape**. Large and repeating terrains get no foliage yet. Nothing grows under the water, or within
 30 cm of it, and moving the water object up or down moves that line with it.
 
+**Detailed trees near the camera.** With [Modular Tree](https://extensions.blender.org/add-ons/modular-tree/)
+installed (a free Blender extension, GPL, whose tree-growing core is MIT), spruce and fir within
+**Detailed trees within** of the camera (100 m by default, in the Foliage panel; 0 turns it off) are
+grown in detail: Modular Tree grows the trunk and boughs, and this add-on clothes the twigs in
+needle shoots, shades them by the crown's shape and puts the snow in patches on the shoots most open
+to the sky. They stand on the same spots as the plain trees, turned and sized the same, and each is
+50,000 to 200,000 faces. Without Modular Tree every tree is the plain kind.
+
 ![Snowy woods along a far shore](examples/renders/foliage_shore.jpg)
 
 The plants are instances, so they are cheap: on terrain 2 at 640 × 480 and 32 samples, render
