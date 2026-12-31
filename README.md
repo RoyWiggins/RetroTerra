@@ -134,8 +134,9 @@ disk, so a place is fetched once. A landscape takes at most 1600 tiles.
 The tiles merge many sources, the finest first, so the detail depends on the place: about 10 m in
 the United States (3DEP, finer where it has lidar), 2 m where the United Kingdom has lidar, 5 m
 in much of Australia, 8 m in New Zealand, 10 m in Norway, about 20 m in Canada (CDEM), 25 m in
-Europe (EU-DEM), and 30 m elsewhere on land (SRTM), with coarser data (GMTED2010, ETOPO1) at sea,
-past 60° north and at low zooms. Each source asks for its credit: the landscape keeps the lines for
+Europe (EU-DEM), ArcticDEM in the far north, and 30 m elsewhere on land (SRTM), with coarser data
+(GMTED2010, ETOPO1) at sea and at low zooms. These spacings are the sources' own, roughly; the
+tiles don't say which source a given place uses. Each source asks for its credit: the landscape keeps the lines for
 the sources its area may touch in its terrain's `terragen_height_credit` property, and the
 operator reports them. In the US that is "3DEP data courtesy of the U.S. Geological Survey", and
 everywhere "SRTM and GMTED2010 data courtesy of the U.S. Geological Survey; Global ETOPO1 terrain
