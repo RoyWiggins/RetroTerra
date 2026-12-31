@@ -232,8 +232,9 @@ scatter that many plants per 100 m² over the terrain.
 Snow lies on the trees by the snow on the ground around them: the ground layers named snow, ice
 or glacier give each tree its share, and the snow settles on the upper sides of its boughs,
 further down them the more snow there is. The trees carry a little less than the land, so they
-stand out dark against it: none until a twelfth of the ground around them is snow, and each
-layer's **Snow** (0.85 of the ground's share by default) scales it. The trees are made in code:
+stand out dark against it: none until a twelfth of the ground around them is snow, full snow
+from about a third, and each layer's **Snow** (0.85 by default) scales it. On bare ground the trees
+carry none. The trees are made in code:
 spruce and fir are a thin trunk with 40 or so whorls of ragged, drooping boughs over a dark core,
 shaded darker towards the trunk; dwarf pine is a low tangle of crooked stems. There are 12 shapes
 of each, so trees standing alone do not share an outline: whorls of uneven size, gaps where boughs
@@ -256,7 +257,11 @@ Each layer also has a plant (spruce, fir, dwarf pine, broadleaf tree, bush, gras
 plainer stacked-cone conifer), a colour, snow, a height variation and a **Grows on** list (words in
 the ground layers' names, comma separated, empty for anywhere). Density, height, distance, colour,
 snow and the rule's settings change at once; a new layer or a new plant takes **Rebuild
-Landscape**. Large and repeating terrains get no foliage yet. Nothing grows under the water, or within
+Landscape**. On a large terrain, whose shape exists only as it renders, the plants stand on a
+hidden copy of the ground within 4 km of the camera (`FOLIAGE_LARGE_RADIUS` in build.py), thinning
+out over its last 1.2 km so the forest has no edge; past that the ground cover's own colours carry
+the forest. Move the camera far and the plants stay where they were built: rebuild for a new
+viewpoint. Repeating terrains get no foliage yet. Nothing grows under the water, or within
 30 cm of it, and moving the water object up or down moves that line with it.
 
 ![Snowy woods along a far shore](examples/renders/foliage_shore.jpg)

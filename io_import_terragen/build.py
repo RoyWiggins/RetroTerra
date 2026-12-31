@@ -2756,6 +2756,67 @@ def render_settings(scene, s):
 
 
 # ----------------------------------------------------------------------------------- all
+FOLIAGE_LARGE_RADIUS = 6000.0   # metres: on large terrains, plants stand this far round the camera
+
+
+def _foliage_ground(name, terrain, s, collection):
+    """The ground within FOLIAGE_LARGE_RADIUS of the camera as a real mesh (the large terrain's
+    own is flat and lifted only as it renders), split into the same triangles as
+    _triangle_height, in the terrain's own coordinates, and seen by no ray: for the foliage to
+    stand on."""
+    import numpy as np
+    S = terrain.scale
+    cx, cy = s['camera'][0] / S, s['camera'][1] / S
+    r = FOLIAGE_LARGE_RADIUS / S
+    j0, j1 = max(0, int(cx - r)), min(terrain.w - 1, int(cx + r) + 1)
+    i0, i1 = max(0, int(cy - r)), min(terrain.h - 1, int(cy + r) + 1)
+    hts = np.asarray(terrain.heights, dtype=np.float64).reshape(terrain.h, terrain.w)[i0:i1 + 1, j0:j1 + 1]
+    nh, nw = hts.shape
+    jj, ii = np.meshgrid(np.arange(j0, j1 + 1), np.arange(i0, i1 + 1))
+    co = np.stack([jj * S, ii * S, hts], -1).reshape(-1, 3)
+    a = (np.arange(nh - 1)[:, None] * nw + np.arange(nw - 1)[None, :]).ravel()
+    # each cell's two triangles, split from (x+1, y) to (x, y+1)
+    tris = np.concatenate([np.stack([a, a + 1, a + nw], 1), np.stack([a + 1, a + nw + 1, a + nw], 1)])
+    me = bpy.data.meshes.new(name)
+    me.vertices.add(len(co))
+    me.vertices.foreach_set('co', co.astype(np.float32).ravel())
+    me.loops.add(tris.size)
+    me.loops.foreach_set('vertex_index', tris.astype(np.int32).ravel())
+    me.polygons.add(len(tris))
+    me.polygons.foreach_set('loop_start', np.arange(0, tris.size, 3, dtype=np.int32))
+    me.polygons.foreach_set('loop_total', np.full(len(tris), 3, np.int32))
+    me.update(calc_edges=True)
+    ob = bpy.data.objects.new(name, me)
+    collection.objects.link(ob)
+    for k in ('visible_camera', 'visible_diffuse', 'visible_glossy', 'visible_transmission', 'visible_volume_scatter', 'visible_shadow'):
+        if hasattr(ob, k):
+            setattr(ob, k, False)
+    ob['terragen_scale'] = S
+    ob['terragen_tsize'] = float(max(terrain.w, terrain.h) - 1)
+    ob['terragen_step'] = 1
+    return ob
+
+
+FOLIAGE_LARGE_FADE = 0.3       # ... thinning out over this outer share of that radius, so no edge shows
+
+
+def _fade_foliage(ob, s, scale, n):
+    """thin the plants out toward FOLIAGE_LARGE_RADIUS, so that the forest has no edge"""
+    import numpy as np
+    me = ob.data
+    co = np.empty(len(me.vertices) * 3, np.float32); me.vertices.foreach_get('co', co); co = co.reshape(-1, 3)
+    r = np.hypot(co[:, 0] - s['camera'][0], co[:, 1] - s['camera'][1]) / FOLIAGE_LARGE_RADIUS
+    t = np.clip((1.0 - r) / FOLIAGE_LARGE_FADE, 0.0, 1.0)
+    f = t * t * (3.0 - 2.0 * t)
+    for i in range(n):
+        a = me.attributes.get('tg foliage %d' % i)
+        if a is None:
+            continue
+        d = np.empty(len(a.data), np.float32); a.data.foreach_get('value', d)
+        a.data.foreach_set('value', d * f)
+    me.update()
+
+
 def import_scene(context, terrain, layers=None, world=None, atmosphere=None, name='Terragen',
                  step=1, smooth=True, material=True, water='AUTO', sun=True, sky='TERRAGEN',
                  camera=True, settings=True, edge=1.0, bump_strength=1.0, haze=True, clouds='AUTO',
@@ -2810,8 +2871,8 @@ def _import_scene(context, terrain, layers, world, atmosphere, name, step, smoot
     ter['terragen_scale'] = terrain.scale
     ter['terragen_tsize'] = float(max(terrain.w, terrain.h) - 1)
     ter['terragen_step'] = step
-    if foliage and (large or tiles > 0):
-        print('Terragen: foliage is not made for large or repeating terrains yet')
+    if foliage and tiles > 0:
+        print('Terragen: foliage is not made for repeating terrains yet')
         foliage = None
     # with foliage the terrain takes the sun lamp's light, so that the plants shade it
     shader_sun = ANALYTIC_SUN and ANALYTIC_AMBIENT and sun and sky == 'TERRAGEN' and not (foliage and FOLIAGE_SHADOWS)
@@ -2853,6 +2914,14 @@ def _import_scene(context, terrain, layers, world, atmosphere, name, step, smoot
                        origin=tuple(L.origin), alt=tuple(L.alt) if L.alt else None,
                        slope=tuple(L.slope) if L.slope else None) for L in used]
         ter['terragen_layers_json'] = json.dumps(ground)
-        made['foliage'] = fol.grow(context, coll, ter, foliage, ground, s, hz, camera=made.get('camera'),
+        ground_ob = ter
+        if large:
+            # a large terrain takes its shape only as it renders: the plants stand on a mesh of
+            # the ground round the camera instead, at every grid point, seen by no ray
+            ground_ob = made['foliage_ground'] = _foliage_ground(name + ' foliage ground', terrain, s, coll)
+            ground_ob['terragen_layers_json'] = ter['terragen_layers_json']
+        made['foliage'] = fol.grow(context, coll, ground_ob, foliage, ground, s, hz, camera=made.get('camera'),
                                    sun=sun_ob, water=made.get('water'))
+        if large:
+            _fade_foliage(ground_ob, s, terrain.scale, len(foliage))
     return made
