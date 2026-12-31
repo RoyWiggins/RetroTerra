@@ -316,11 +316,13 @@ def rebuild(context, cover=None, water_effects=None):
             bpy.data.collections.remove(c)
     bpy.data.collections.remove(coll)
     if cover:
-        props.update({'surface': 'CUSTOM'} if kind == 'landscape' else {'custom_cover': True})
+        props.update({'surface': 'CUSTOM'} if kind in ('landscape', 'real') else {'custom_cover': True})
     if water_effects:
         props['water_effects'] = water_effects
     if kind == 'landscape':
         bpy.ops.object.terragen_landscape_add(**props)
+    elif kind == 'real':
+        bpy.ops.object.terragen_real_add(**props)
     else:
         bpy.ops.import_scene.terragen(**props)
     return {'FINISHED'}

@@ -12,7 +12,7 @@ import bpy
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 from bpy_extras.io_utils import ImportHelper
 
-from . import build, cover, foliage, formats, landscape, panorama, water_anim, water_effects
+from . import build, cover, foliage, formats, landscape, panorama, realplace, water_anim, water_effects
 
 bl_info = {
     'name': 'Terragen Classic importer',
@@ -197,9 +197,11 @@ def register():
     water_anim.register()
     panorama.register()
     landscape.register()
+    realplace.register()
 
 
 def unregister():
+    realplace.unregister()
     landscape.unregister()
     panorama.unregister()
     water_anim.unregister()

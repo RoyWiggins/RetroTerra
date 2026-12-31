@@ -117,6 +117,40 @@ settings give exactly the same heights as the engine's, The
 sun can come from the atmosphere preset (the sunsets have a low sun) or be set by heading and
 altitude. The presets ship with the add-on in `presets/`.
 
+### Real places, and the sun by date and time
+
+![Mount Rainier at 8:00 and 18:00 on 1 August, from Terragen Real Place with the sun set by date](examples/renders/real_place_rainier.jpg)
+
+**Add > Terragen Real Place** builds a landscape from real elevations: give the latitude and
+longitude of the middle, how many kilometres across, and how many points (2049 and 4097 are made
+as large terrains). The heights come from the [Terrain Tiles on
+AWS](https://registry.opendata.aws/terrain-tiles/), free and with no key, read at the tile zoom
+whose own spacing matches the points' (or one finer). The land curves away with the Earth from the
+middle (with light's usual bend), the sea sits at 0 m with its floor at least 30 m down, and the
+ground cover, atmosphere, clouds and foliage choices are those of Terragen Landscape. Blender
+must be allowed online (Preferences > System > Network > Allow Online Access); tiles are kept on
+disk, so a place is fetched once. A landscape takes at most 1600 tiles.
+
+The tiles merge many sources, the finest first, so the detail depends on the place: about 10 m in
+the United States (3DEP, finer where it has lidar), 2 m where the United Kingdom has lidar, 5 m
+in much of Australia, 8 m in New Zealand, 10 m in Norway, about 20 m in Canada (CDEM), 25 m in
+Europe (EU-DEM), and 30 m elsewhere on land (SRTM), with coarser data (GMTED2010, ETOPO1) at sea,
+past 60° north and at low zooms. Each source asks for its credit: the landscape keeps the lines for
+the sources its area may touch in its terrain's `terragen_height_credit` property, and the
+operator reports them. In the US that is "3DEP data courtesy of the U.S. Geological Survey", and
+everywhere "SRTM and GMTED2010 data courtesy of the U.S. Geological Survey; Global ETOPO1 terrain
+data U.S. National Oceanic and Atmospheric Administration". The full list is in
+[tilezen/joerd's attribution](https://github.com/tilezen/joerd/blob/master/docs/attribution.md).
+
+The sun can be set by **Date and time**: a year, month, day, hour and minute, and a time zone,
+either an IANA name such as `America/Los_Angeles` or `Europe/Zurich` (which knows its own daylight
+saving) or an offset from UTC with a daylight saving tick. Its place is NOAA's solar calculator's,
+refraction included, and agrees with NREL's SPA (pvlib) to within 0.01° (tests/test_realplace.py);
+its compass bearing is the scene's heading, north up the terrain's +Y. The sidebar's **Sun from
+Date** panel (N, Terragen tab) does the same for a landscape already made: set the place (or take
+it from the selected Real Place) and the time, read off the sun's bearing and height, and **Set Sun
+on Landscape** builds the selected Real Place or Terragen Landscape again with that sun.
+
 ### Large terrains and water to the horizon
 
 ![A 4097-point landscape, 123 km across](examples/renders/large_4097.jpg)

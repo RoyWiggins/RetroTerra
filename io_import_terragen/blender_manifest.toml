@@ -11,4 +11,5 @@ license = ["SPDX:GPL-3.0-or-later"]
 tags = ["Import-Export"]
 
 [permissions]
-files = "Read Terragen terrain, surface, world and atmosphere files"
+files = "Read Terragen terrain, surface, world and atmosphere files, and keep elevation tiles"
+network = "Fetch real elevations (Terrain Tiles on AWS) for Terragen Real Place"
