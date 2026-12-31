@@ -2797,6 +2797,26 @@ def _foliage_ground(name, terrain, s, collection):
     return ob
 
 
+FOLIAGE_LARGE_FADE = 0.3       # ... thinning out over this outer share of that radius, so no edge shows
+
+
+def _fade_foliage(ob, s, scale, n):
+    """thin the plants out toward FOLIAGE_LARGE_RADIUS, so that the forest has no edge"""
+    import numpy as np
+    me = ob.data
+    co = np.empty(len(me.vertices) * 3, np.float32); me.vertices.foreach_get('co', co); co = co.reshape(-1, 3)
+    r = np.hypot(co[:, 0] - s['camera'][0], co[:, 1] - s['camera'][1]) / FOLIAGE_LARGE_RADIUS
+    t = np.clip((1.0 - r) / FOLIAGE_LARGE_FADE, 0.0, 1.0)
+    f = t * t * (3.0 - 2.0 * t)
+    for i in range(n):
+        a = me.attributes.get('tg foliage %d' % i)
+        if a is None:
+            continue
+        d = np.empty(len(a.data), np.float32); a.data.foreach_get('value', d)
+        a.data.foreach_set('value', d * f)
+    me.update()
+
+
 def import_scene(context, terrain, layers=None, world=None, atmosphere=None, name='Terragen',
                  step=1, smooth=True, material=True, water='AUTO', sun=True, sky='TERRAGEN',
                  camera=True, settings=True, edge=1.0, bump_strength=1.0, haze=True, clouds='AUTO',
@@ -2902,4 +2922,6 @@ def _import_scene(context, terrain, layers, world, atmosphere, name, step, smoot
             ground_ob['terragen_layers_json'] = ter['terragen_layers_json']
         made['foliage'] = fol.grow(context, coll, ground_ob, foliage, ground, s, hz, camera=made.get('camera'),
                                    sun=sun_ob, water=made.get('water'))
+        if large:
+            _fade_foliage(ground_ob, s, terrain.scale, len(foliage))
     return made
