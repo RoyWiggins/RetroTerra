@@ -2853,5 +2853,5 @@ def _import_scene(context, terrain, layers, world, atmosphere, name, step, smoot
                        slope=tuple(L.slope) if L.slope else None) for L in used]
         ter['terragen_layers_json'] = json.dumps(ground)
         made['foliage'] = fol.grow(context, coll, ter, foliage, ground, s, hz, camera=made.get('camera'),
-                                   sun=sun_ob)
+                                   sun=sun_ob, water=made.get('water'))
     return made

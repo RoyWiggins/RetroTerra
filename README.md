@@ -249,7 +249,8 @@ Each layer also has a plant (spruce, fir, dwarf pine, broadleaf tree, bush, gras
 plainer stacked-cone conifer), a colour, snow, a height variation and a **Grows on** list (words in
 the ground layers' names, comma separated, empty for anywhere). Density, height, distance, colour,
 snow and the rule's settings change at once; a new layer or a new plant takes **Rebuild
-Landscape**. Large and repeating terrains get no foliage yet.
+Landscape**. Large and repeating terrains get no foliage yet. Nothing grows under the water, or within
+30 cm of it, and moving the water object up or down moves that line with it.
 
 ![Snowy woods along a far shore](examples/renders/foliage_shore.jpg)
 

@@ -45,6 +45,7 @@ TRUNK = (0.10, 0.07, 0.045)
 SHARE_LO, SHARE_HI = 0.25, 0.75   # how much of the ground layer must show for no plants, and for all
 SNOW_WORDS = ('snow', 'ice', 'glacier')   # ground layers that count as snow for the snow on plants
 PLANT_SHAPES = 12        # trees of each kind, each with its own outline
+WATER_MARGIN = 0.3        # metres above the water a plant must stand
 LEAN_DEG = 3.0            # plants lean up to this many degrees
 INNER_SHADE = 0.3          # the colour at the trunk, inside the crown, over the colour at the tips
 SNOW_COLOUR = (0.85, 0.86, 0.9)
@@ -586,7 +587,7 @@ def _in(node, name):
 
 # ------------------------------------------------------------------ the scattering (geometry nodes)
 def _scatter_group():
-    name = 'Terragen foliage scatter 2'
+    name = 'Terragen foliage scatter 3'
     ng = bpy.data.node_groups.get(name)
     if ng is not None:
         return ng
@@ -597,7 +598,8 @@ def _scatter_group():
                      ('Camera', 'NodeSocketObject'), ('Attribute', 'NodeSocketString'),
                      ('Per 100 m2', 'NodeSocketFloat'), ('Height', 'NodeSocketFloat'),
                      ('Height variation', 'NodeSocketFloat'), ('Max distance', 'NodeSocketFloat'),
-                     ('Seed', 'NodeSocketInt'), ('Snow', 'NodeSocketFloat')):
+                     ('Seed', 'NodeSocketInt'), ('Snow', 'NodeSocketFloat'),
+                     ('Water', 'NodeSocketObject'), ('Water level', 'NodeSocketFloat')):
         io.new_socket(nm, in_out='INPUT', socket_type=kind)
     io.new_socket('Geometry', in_out='OUTPUT', socket_type='NodeSocketGeometry')
     N, L = ng.nodes, ng.links
@@ -683,7 +685,17 @@ def _scatter_group():
         cap.capture_items.new('FLOAT', 'snow')
     except (AttributeError, TypeError):
         cap.data_type = 'FLOAT'
-    L.new(dist_pts.outputs['Points'], cap.inputs[0])
+    # nothing grows below the water, or right at its edge: the level the water was built at,
+    # plus however far its object has been moved up or down since
+    wat = N.new('GeometryNodeObjectInfo'); wat.transform_space = 'RELATIVE'
+    L.new(gi.outputs['Water'], wat.inputs['Object'])
+    wsep = N.new('ShaderNodeSeparateXYZ'); L.new(wat.outputs['Location'], wsep.inputs[0])
+    psep = N.new('ShaderNodeSeparateXYZ'); L.new(N.new('GeometryNodeInputPosition').outputs[0], psep.inputs[0])
+    wet = mth('LESS_THAN', psep.outputs[2], mth('ADD', mth('ADD', gi.outputs['Water level'], wsep.outputs[2]), WATER_MARGIN))
+    dry = N.new('GeometryNodeDeleteGeometry'); dry.domain = 'POINT'
+    L.new(dist_pts.outputs['Points'], dry.inputs['Geometry'])
+    L.new(wet, dry.inputs['Selection'])
+    L.new(dry.outputs[0], cap.inputs[0])
     L.new(_out(sat, 'Attribute'), cap.inputs[1])
     L.new(cap.outputs[0], inst.inputs['Points'])
     st = N.new('GeometryNodeStoreNamedAttribute')
@@ -738,7 +750,7 @@ def _g(F, k, d=None):
     return F.get(k, d) if isinstance(F, dict) else getattr(F, k, d)
 
 
-def grow(context, coll, ter, foliage, ground_layers, s, hz, camera=None, sun=None):
+def grow(context, coll, ter, foliage, ground_layers, s, hz, camera=None, sun=None, water=None):
     """Make the foliage objects for the terrain object ter in collection coll.  foliage: dicts
     (DEFAULTS) or the panel's layers.  Returns the foliage objects."""
     from . import build
@@ -774,6 +786,11 @@ def grow(context, coll, ter, foliage, ground_layers, s, hz, camera=None, sun=Non
         _set_input(mod, 'Max distance', float(_g(F, 'max_distance', 0.0)))
         _set_input(mod, 'Seed', 17 + 31 * i)
         _set_input(mod, 'Snow', float(_g(F, 'snow', 1.0)))
+        if water is not None:
+            _set_input(mod, 'Water', water)
+            _set_input(mod, 'Water level', float(s['water_level']))
+        else:
+            _set_input(mod, 'Water level', -1e9)
         fob['terragen_foliage_index'] = i
         fob['terragen_plants'] = pc.name
         made.append(fob)
