@@ -2719,6 +2719,7 @@ def pixel_box_driver(scene, w):
 def render_settings(scene, s):
     w, h = s['image']
     if w > 0 and h > 0:
+        scene['terragen_world_width'] = int(w)      # the ground's detail can keep to it (panorama.py)
         scene.render.resolution_x, scene.render.resolution_y = w, h
         scene.render.resolution_percentage = 100
     if PIXEL_FILTER is not None:
