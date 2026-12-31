@@ -53,6 +53,8 @@ if hasattr(scene.render, 'compositor_device'):
     scene.render.compositor_device = 'CPU'     # no GPU here
 for k, v in json.loads(os.environ.get('TG_CYCLES', '{}')).items():
     setattr(scene.cycles, k, v)
+# the scores compare with the engine's render at the world's own width, rendered bigger and shrunk
+scene.terragen_detail = os.environ.get('TG_DETAIL', 'WORLD')
 scene.render.resolution_x, scene.render.resolution_y = W, H
 scene.render.filepath = os.path.abspath(out_png)
 scene.render.image_settings.file_format = 'PNG'

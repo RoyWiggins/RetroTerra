@@ -208,6 +208,13 @@ pixels stay square; the ground cover, water and clouds set their detail by the p
 Back to **Normal**, the camera's own angle, tilt and image height return. These are Blender's own
 panoramic cameras, so they render in Cycles only. Terragen 0.9 itself renders only the flat view.
 
+In the normal view, the ground cover, bumps, water and clouds take their detail from the camera's
+lens and the image's size as they stand when it renders, as Terragen does for its own image: a
+bigger image, a crop or a longer lens gets finer detail rather than square patches. **Ground
+detail** in the same panel can set it back to **Terragen**, the detail of Terragen's render at the
+world's own image width. The test scores use that, since they render twice Terragen's size and
+shrink the result to compare.
+
 ### Foliage
 
 ![Snowy spruce over a lake: seed 7, GrassAndSnow2, the default foliage](examples/renders/foliage_lake.jpg)

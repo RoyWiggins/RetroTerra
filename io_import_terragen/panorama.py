@@ -9,7 +9,9 @@ tilt and image height back (where it stands now is kept, in case it was moved).
 
 The importer's materials set their detail by the angle one pixel spans (the ground cover's
 point per pixel, the water's facets, the clouds' detail): every node labelled 'tg pixel angle'
-gets the panorama's (its horizontal angle over the image's width).  Everything else (sky,
+gets the panorama's (its horizontal angle over the image's width).  In the normal view it
+follows the camera's lens and the image's size as rendered, so a longer lens, a bigger image or
+a crop gets finer detail; the import's own view is left exactly as imported.  Everything else (sky,
 haze, sun, clouds, the tone curve) works by the ray's own direction and length, so holds all
 round.  Panoramic cameras render in Cycles only.
 """
@@ -71,6 +73,79 @@ def set_pixel_angle(pa):
         t.update_tag()
 
 
+def flat_pixel_angle(scene):
+    """the angle across one pixel at the middle of the image, radians, for the scene's camera as
+    it stands, and the image's width as rendered now, or (Detail: World) the Terragen world's
+    image width (None: no perspective camera)"""
+    ob = scene.camera
+    if ob is None or ob.type != 'CAMERA' or ob.data.type != 'PERSP':
+        return None
+    r = scene.render
+    w = r.resolution_x * r.resolution_percentage / 100.0
+    if getattr(scene, 'terragen_detail', 'IMAGE') == 'WORLD' and scene.get('terragen_world_width'):
+        w = float(scene['terragen_world_width'])
+    if w < 1:
+        return None
+    fr = ob.data.view_frame(scene=scene)
+    xs = [v.x for v in fr]
+    return (max(xs) - min(xs)) / abs(fr[0].z) / w
+
+
+def _imported_angle():
+    for m in bpy.data.materials:
+        if m.node_tree:
+            for n in m.node_tree.nodes:
+                if n.label == 'tg pixel angle' and 'tg_pixel_angle' in n:
+                    return float(n['tg_pixel_angle'])
+    return None
+
+
+def follow_camera(scene):
+    """set the materials' detail by the pixel as the scene's camera and image size stand now, so
+    that a longer lens or a bigger image gets finer detail, not the import's.  The import's own
+    view is left exactly as imported (as matched to Terragen's renders)."""
+    view = getattr(scene, 'terragen_view', None)
+    if view is None or view.kind != 'NORMAL':
+        return
+    pa = flat_pixel_angle(scene)
+    if pa is None:
+        return
+    now = scene.get('tg_pixel_angle_now')
+    if now is not None and abs(pa - now) <= 1e-6 * now:
+        return
+    imp = _imported_angle()
+    if imp is None:
+        return
+    scene['tg_pixel_angle_now'] = pa
+    set_pixel_angle(None if abs(pa - imp) <= 1e-4 * imp else pa)
+
+
+from bpy.app.handlers import persistent
+
+
+@persistent
+def _follow(scene, *args):
+    try:
+        follow_camera(scene)
+    except (ReferenceError, AttributeError):
+        pass
+
+
+HANDLERS = ('render_pre', 'depsgraph_update_post', 'frame_change_pre')
+
+
+def _detail_update(self, context):
+    self.pop('tg_pixel_angle_now', None)
+    follow_camera(self)
+
+
+DETAILS = [('IMAGE', 'Image', "Detail down to a pixel of the image as it renders, through the camera's lens as it "
+                               'stands: a bigger image or a longer lens gets finer detail'),
+           ('WORLD', 'Terragen', "Detail as Terragen's own render at the world's image width (through the lens as it "
+                                 'stands): renders bigger than that keep its coarser patches, as when comparing '
+                                 "with Terragen's render shrunk from a bigger one")]
+
+
 def apply(view, context):
     sc = context.scene
     ob = _cam(context)
@@ -91,6 +166,8 @@ def apply(view, context):
             sc.render.resolution_y = int(k['res_y'])
             del ob['tg_view']
         set_pixel_angle(None)
+        sc.pop('tg_pixel_angle_now', None)
+        follow_camera(sc)
         return
     _keep(ob, sc)
     _level(ob)
@@ -142,6 +219,8 @@ class VIEW3D_PT_terragen_view(bpy.types.Panel):
         lay = self.layout
         lay.use_property_split = True
         lay.prop(v, 'kind')
+        if v.kind == 'NORMAL':
+            lay.prop(context.scene, 'terragen_detail')
         col = lay.column(); col.active = v.kind != 'NORMAL'
         col.prop(v, 'angle_h'); col.prop(v, 'angle_v')
         if v.kind != 'NORMAL':
@@ -155,9 +234,21 @@ def register():
     for c in CLASSES:
         bpy.utils.register_class(c)
     bpy.types.Scene.terragen_view = bpy.props.PointerProperty(type=TerragenView)
+    bpy.types.Scene.terragen_detail = EnumProperty(name='Ground detail', items=DETAILS, default='IMAGE',
+                                                   update=_detail_update,
+                                                   description="How fine the ground cover, bumps, water and clouds go")
+    for h in HANDLERS:
+        lst = getattr(bpy.app.handlers, h)
+        if _follow not in lst:
+            lst.append(_follow)
 
 
 def unregister():
+    for h in HANDLERS:
+        lst = getattr(bpy.app.handlers, h)
+        if _follow in lst:
+            lst.remove(_follow)
+    del bpy.types.Scene.terragen_detail
     del bpy.types.Scene.terragen_view
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)
