@@ -44,6 +44,7 @@ DEFAULTS = [
 TRUNK = (0.10, 0.07, 0.045)
 SHARE_LO, SHARE_HI = 0.25, 0.75   # how much of the ground layer must show for no plants, and for all
 SNOW_WORDS = ('snow', 'ice', 'glacier')   # ground layers that count as snow for the snow on plants
+SNOW_FULL = 0.35      # the share of snow on the ground from which a plant carries its full snow
 PLANT_SHAPES = 12        # trees of each kind, each with its own outline
 WATER_MARGIN = 0.3        # metres above the water a plant must stand
 LEAN_DEG = 3.0            # plants lean up to this many degrees
@@ -587,7 +588,7 @@ def _in(node, name):
 
 # ------------------------------------------------------------------ the scattering (geometry nodes)
 def _scatter_group():
-    name = 'Terragen foliage scatter 3'
+    name = 'Terragen foliage scatter 6'
     ng = bpy.data.node_groups.get(name)
     if ng is not None:
         return ng
@@ -696,13 +697,16 @@ def _scatter_group():
     L.new(dist_pts.outputs['Points'], dry.inputs['Geometry'])
     L.new(wet, dry.inputs['Selection'])
     L.new(dry.outputs[0], cap.inputs[0])
-    L.new(_out(sat, 'Attribute'), cap.inputs[1])
+    # by name: Blender 5.3 put a Selection socket before the captured value
+    L.new(_out(sat, 'Attribute'), _in_named(cap, 'snow'))
     L.new(cap.outputs[0], inst.inputs['Points'])
     st = N.new('GeometryNodeStoreNamedAttribute')
     st.data_type = 'FLOAT'; st.domain = 'INSTANCE'
     st.inputs['Name'].default_value = 'tg plant snow'
     L.new(inst.outputs[0], st.inputs['Geometry'])
-    L.new(mth('MULTIPLY', cap.outputs[1], gi.outputs['Snow']), _in_named(st, 'Value'))
+    # the trees' snow was fitted as if every one stood on full snow: so full snow from SNOW_FULL
+    # of the ground showing snow, none on bare ground
+    L.new(mth('MULTIPLY', mth('MINIMUM', mth('DIVIDE', _out(cap, 'snow'), SNOW_FULL), 1.0), gi.outputs['Snow']), _in_named(st, 'Value'))
     L.new(st.outputs[0], go.inputs[0])
     return ng
 
