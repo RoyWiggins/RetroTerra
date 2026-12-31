@@ -27,11 +27,16 @@ SPECS = {
 }
 EXPOSE_WINDOW = 0.8          # metres above a shoot in which other shoots shade it from the snow
 EXPOSE_SOFT = 2.0            # the rank's power: higher, fewer shoots count as open
+COMB_TEETH = 5                # needle teeth down each side of a spray
+NEEDLE_ROWS = 7               # rows of four needles along a shoot, for the nearest trees
+FINE_SHOOTS = 2.0             # shoots on the nearest trees, times the others'
+FINE_DISTANCE = 30.0          # metres from the camera within which trees get single needles
 CROSS_DEG = 40.0             # the second card of each shoot, turned this far about it from the first
+FINE_VARIANTS = 1            # of those with single needles
 VARIANTS = 3                 # detailed trees of each kind
 RADIAL = 5                   # sides of the boughs' tubes
 TWIG_DEPTH = 3               # branch orders from here on are left to the shoots
-NEAR_DISTANCE = 100.0        # metres from the camera within which the detailed trees stand
+NEAR_DISTANCE = 400.0        # metres from the camera within which the detailed trees stand
 
 
 def available():
@@ -96,7 +101,59 @@ def _skeleton(kind, variant):
     return p, v, f, r, d, h
 
 
-def tree_mesh(kind, name, variant):
+def shoot_template(style):
+    """A shoot's points (along 0-1 of its length, across and up in its widths), quads,
+    triangles and how much of the shoot plane's flatness each point takes for the snow.
+    'card': two crossed diamonds (the lightest); 'comb': a flat spray, a narrow twig with
+    saw teeth of needles down each side; 'needles': the twig and single needles all round it,
+    for the trees right by the camera."""
+    import numpy as np
+    vs, qs, ts, up = [], [], [], []
+    if style == 'card':
+        for k, ang in enumerate((0.0, math.radians(CROSS_DEG))):
+            c, s_ = math.cos(ang), math.sin(ang)
+            o = len(vs)
+            for t, w in ((0, -0.25), (0, 0.25), (0.45, 1.0 if k == 0 else 0.8), (1.0, 0.0), (0.45, -(1.0 if k == 0 else 0.8))):
+                vs.append((t, w * c, w * s_)); up.append(c)
+            qs.append((o, o + 1, o + 2, o + 4)); ts.append((o + 4, o + 2, o + 3))
+    elif style == 'comb':
+        K = COMB_TEETH
+        for j in range(K + 1):
+            t = j / K
+            w0 = 0.07 * (1 - 0.6 * t)
+            vs += [(t, -w0, 0.0), (t, w0, 0.0)]; up += [1.0, 1.0]
+        for j in range(K):
+            a, b = 2 * j, 2 * j + 2
+            qs.append((a, a + 1, b + 1, b))
+            t = (j + 0.75) / K
+            reach = 0.35 + 0.75 * (1 - j / K)
+            for sgn, e0, e1 in ((-1, a, b), (1, a + 1, b + 1)):
+                vs.append((t + 0.35 / K, sgn * reach, -0.12 * reach)); up.append(0.9)
+                ts.append((e0, e1, len(vs) - 1) if sgn > 0 else (e1, e0, len(vs) - 1))
+    else:
+        # a thin twig and needles: rows along it, four needles a row, pointing forward and out
+        vs += [(0.0, -0.025, 0.0), (0.0, 0.025, 0.0), (1.0, 0.012, 0.0), (1.0, -0.012, 0.0)]; up += [1.0] * 4
+        qs.append((0, 1, 2, 3))
+        M = NEEDLE_ROWS
+        for m in range(M):
+            t = 0.06 + 0.9 * m / (M - 1)
+            reach = 0.8 + 0.6 * (1 - t)
+            for az in (-70, 70, -20, 20):
+                ca, sa = math.cos(math.radians(az)), math.sin(math.radians(az))
+                dx, dy, dz = 0.35, ca * reach * (1 if az > 0 else -1) * 0 + (reach if az > 0 else -reach) * abs(ca), sa * reach * 0.6 + 0.0
+                # base on the twig, tip forward and out; width a small fraction of the shoot's
+                e = 0.018
+                b = (t, 0.0, 0.0)
+                tip = (t + dx * reach * 0.4, dy, abs(dz) * (1 if abs(az) < 45 else 0.3))
+                o = len(vs)
+                vs += [(b[0], b[1] - e, b[2]), (b[0], b[1] + e, b[2]), (tip[0], tip[1] + e * 0.3, tip[2]), (tip[0], tip[1] - e * 0.3, tip[2])]
+                up += [0.8] * 4
+                qs.append((o, o + 1, o + 2, o + 3))
+    return (np.array(vs, float), np.array(qs, np.int64).reshape(-1, 4), np.array(ts, np.int64).reshape(-1, 3),
+            np.array(up, float))
+
+
+def tree_mesh(kind, name, variant, style='comb'):
     """A detailed conifer 1 m tall, as a mesh (see the module's notes)."""
     import numpy as np
     p, v, f, r, d, hd = _skeleton(kind, variant)
@@ -117,36 +174,35 @@ def tree_mesh(kind, name, variant):
     up = np.array([0.0, 0.0, 1.0])
     side = np.cross(dirs, up)
     side /= np.maximum(np.linalg.norm(side, axis=1, keepdims=True), 1e-9)
+    if style == 'needles':
+        # more shoots than twig points: some points carry two, a little apart along the twig
+        n = int(p['shoots'] * FINE_SHOOTS)
+        at = cand[rng.choice(len(cand), n, replace=n > len(cand))]
+        pos, dirs = v[at], d[at]
+        pos = pos + dirs / np.maximum(np.linalg.norm(dirs, axis=1, keepdims=True), 1e-9) * \
+            ((rng.random(n) - 0.5) * 0.3)[:, None]
+        dirs = dirs / np.maximum(np.linalg.norm(dirs, axis=1, keepdims=True), 1e-9)
+        dirs[:, 2] = dirs[:, 2] * 0.35 - 0.15
+        dirs /= np.maximum(np.linalg.norm(dirs, axis=1, keepdims=True), 1e-9)
+        side = np.cross(dirs, up)
+        side /= np.maximum(np.linalg.norm(side, axis=1, keepdims=True), 1e-9)
     L = p['shoot_len'] * (0.7 + 0.6 * rng.random(n))
     W = L * (0.30 + 0.15 * rng.random(n))
     tilt = (rng.random(n) - 0.5) * 0.25
-    # each shoot: two flat cards crossed along its length (a bottle brush seen from any side),
-    # each two quads: base, a wide middle, the tip
-    cards = []
-    card_up = []
-    for k, ang in enumerate((0.0, math.radians(CROSS_DEG))):
-        c, s_ = math.cos(ang + 0.0), math.sin(ang + 0.0)
-        wv = side * c + np.cross(side, dirs) * s_
-        wv = wv * np.cos(tilt)[:, None] + up * np.sin(tilt)[:, None] * (1 - k)
-        cn = np.cross(wv, dirs)
-        card_up.append(np.abs(cn[:, 2]) / np.maximum(np.linalg.norm(cn, axis=1), 1e-9))
-        base = pos
-        mid = pos + dirs * (L * 0.45)[:, None]
-        tip = pos + dirs * L[:, None]
-        w0 = (W * 0.25)[:, None]
-        w1 = W[:, None] * (0.8 if k else 1.0)
-        cards.append(np.stack([base - wv * w0, base + wv * w0, mid + wv * w1, tip, mid - wv * w1, mid - wv * w1 * 0.0], 1))
-    # vertices per shoot: 2 cards x 5 points (the 6th unused); quads (0,1,2,4) and (4,2,3,3)->tri
-    sv = []
-    sf = []
-    o = 0
-    base_idx = len(v)
-    for cd in cards:
-        pts = cd[:, :5, :]
-        sv.append(pts.reshape(-1, 3))
-        i = (np.arange(n) * 5)[:, None] + base_idx + o
-        sf.append((i + np.array([0, 1, 2, 4]), i + np.array([4, 2, 3])))
-        o += n * 5
+    # each shoot from a template (shoot_template): points in (along, across, up) units of the
+    # shoot's length, width and width, placed on the shoot's frame
+    tv, tq, tt, tup = shoot_template(style)
+    hv = np.cross(side, dirs)
+    hv = hv * np.cos(tilt)[:, None] + side * np.sin(tilt)[:, None]
+    sd = side * np.cos(tilt)[:, None] - np.cross(side, dirs) * np.sin(tilt)[:, None]
+    pts = (pos[:, None, :] + dirs[:, None, :] * (L[:, None, None] * tv[None, :, 0:1])
+           + sd[:, None, :] * (W[:, None, None] * tv[None, :, 1:2]) + hv[:, None, :] * (W[:, None, None] * tv[None, :, 2:3]))
+    nt = len(tv)
+    sv = [pts.reshape(-1, 3)]
+    off = (np.arange(n) * nt)[:, None] + len(v)
+    sf = [((off[:, :, None] + tq[None]).reshape(-1, 4), (off[:, :, None] + tt[None]).reshape(-1, 3))]
+    plane_up = np.abs(hv[:, 2])                          # how flat the shoot's plane lies
+    shoot_up = (plane_up[:, None] * tup[None, :]).ravel()
     allv = np.concatenate([v] + sv, 0) / H
     # the crown's envelope: its radius at each height, from the shoots
     sp = pos / H
@@ -200,7 +256,7 @@ def tree_mesh(kind, name, variant):
         mean = np.bincount(inv, exposed_s, len(uk)) / np.bincount(inv, None, len(uk))
         exposed_s = 0.25 * exposed_s + 0.75 * mean[inv]
     # snow on the cards that lie flat and open to the sky
-    exposed = np.concatenate([np.zeros(len(v))] + [(exposed_s * cu).repeat(5) for cu in card_up])
+    exposed = np.concatenate([np.zeros(len(v)), exposed_s.repeat(nt) * shoot_up])
     # the mesh: the boughs' quads, then each card's quad and its tip's triangle; vertices that
     # only the left-out twigs used are dropped
     quads = np.concatenate([bf] + [q for q, t in sf], 0)

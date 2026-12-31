@@ -254,10 +254,10 @@ Landscape**. Large and repeating terrains get no foliage yet. Nothing grows unde
 
 **Detailed trees near the camera.** With [Modular Tree](https://extensions.blender.org/add-ons/modular-tree/)
 installed (a free Blender extension, GPL, whose tree-growing core is MIT), spruce and fir within
-**Detailed trees within** of the camera (100 m by default, in the Foliage panel; 0 turns it off) are
+**Detailed trees within** of the camera (400 m by default, in the Foliage panel; 0 turns it off) are
 grown in detail: Modular Tree grows the trunk and boughs, and this add-on clothes the twigs in
 needle shoots, shades them by the crown's shape and puts the snow in patches on the shoots most open
-to the sky. They stand on the same spots as the plain trees, turned and sized the same, and each is
+to the sky; within **Single needles within** (30 m) the shoots are single needles rather than flat sprays. They stand on the same spots as the plain trees, turned and sized the same, and each is
 50,000 to 200,000 faces. Without Modular Tree every tree is the plain kind.
 
 ![Snowy woods along a far shore](examples/renders/foliage_shore.jpg)

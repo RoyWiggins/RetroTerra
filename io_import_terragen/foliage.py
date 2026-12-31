@@ -610,7 +610,7 @@ def _in(node, name):
 
 # ------------------------------------------------------------------ the scattering (geometry nodes)
 def _scatter_group():
-    name = 'Terragen foliage scatter 4'
+    name = 'Terragen foliage scatter 5'
     ng = bpy.data.node_groups.get(name)
     if ng is not None:
         return ng
@@ -623,7 +623,8 @@ def _scatter_group():
                      ('Height variation', 'NodeSocketFloat'), ('Max distance', 'NodeSocketFloat'),
                      ('Seed', 'NodeSocketInt'), ('Snow', 'NodeSocketFloat'),
                      ('Water', 'NodeSocketObject'), ('Water level', 'NodeSocketFloat'),
-                     ('Near plants', 'NodeSocketCollection'), ('Near distance', 'NodeSocketFloat')):
+                     ('Near plants', 'NodeSocketCollection'), ('Near distance', 'NodeSocketFloat'),
+                     ('Fine plants', 'NodeSocketCollection'), ('Fine distance', 'NodeSocketFloat')):
         io.new_socket(nm, in_out='INPUT', socket_type=kind)
     io.new_socket('Geometry', in_out='OUTPUT', socket_type='NodeSocketGeometry')
     N, L = ng.nodes, ng.links
@@ -736,13 +737,27 @@ def _scatter_group():
     ncol.inputs['Reset Children'].default_value = True
     inst2 = N.new('GeometryNodeInstanceOnPoints')
     inst2.inputs['Pick Instance'].default_value = True
-    L.new(sep.outputs['Selection'], inst2.inputs['Points'])
+    # and nearer still, within Fine distance, from Fine plants (single needles)
+    isfine = mth('LESS_THAN', cd.outputs['Value'], gi.outputs['Fine distance'])
+    sep2 = N.new('GeometryNodeSeparateGeometry'); sep2.domain = 'POINT'
+    L.new(sep.outputs['Selection'], sep2.inputs['Geometry']); L.new(isfine, sep2.inputs['Selection'])
+    L.new(sep2.outputs['Inverted'], inst2.inputs['Points'])
     L.new(ncol.outputs[0], inst2.inputs['Instance'])
+    fcol = N.new('GeometryNodeCollectionInfo')
+    fcol.transform_space = 'ORIGINAL'
+    L.new(gi.outputs['Fine plants'], fcol.inputs['Collection'])
+    fcol.inputs['Separate Children'].default_value = True
+    fcol.inputs['Reset Children'].default_value = True
+    inst3 = N.new('GeometryNodeInstanceOnPoints')
+    inst3.inputs['Pick Instance'].default_value = True
+    L.new(sep2.outputs['Selection'], inst3.inputs['Points'])
+    L.new(fcol.outputs[0], inst3.inputs['Instance'])
     for lk in list(L):
         if lk.to_node == inst and lk.to_socket.name not in ('Points', 'Instance'):
             L.new(lk.from_socket, inst2.inputs[lk.to_socket.name])
+            L.new(lk.from_socket, inst3.inputs[lk.to_socket.name])
     both = N.new('GeometryNodeJoinGeometry')
-    L.new(inst2.outputs[0], both.inputs[0]); L.new(inst.outputs[0], both.inputs[0])
+    L.new(inst3.outputs[0], both.inputs[0]); L.new(inst2.outputs[0], both.inputs[0]); L.new(inst.outputs[0], both.inputs[0])
     st = N.new('GeometryNodeStoreNamedAttribute')
     st.data_type = 'FLOAT'; st.domain = 'INSTANCE'
     st.inputs['Name'].default_value = 'tg plant snow'
@@ -821,11 +836,14 @@ def grow(context, coll, ter, foliage, ground_layers, s, hz, camera=None, sun=Non
             nleaves = plant_material('Terragen near ' + name, tuple(_g(F, 'colour', (0.1, 0.2, 0.05))), s, hz,
                                      build.LAND_LIGHT_CAMERA_ONLY, crown=True)
             near_pc = bpy.data.collections.new('Terragen near plants: ' + name)
-            for v in range(mtree_near.VARIANTS):
-                me = mtree_near.tree_mesh(kind, 'Near %s %d' % (name, v), v)
-                me.materials.append(nleaves)
-                me.materials.append(trunk)
-                near_pc.objects.link(bpy.data.objects.new('Near %s %d' % (name, v), me))
+            fine_pc = bpy.data.collections.new('Terragen fine plants: ' + name)
+            for pc_, style, nv, lab in ((near_pc, 'comb', mtree_near.VARIANTS, 'Near'),
+                                        (fine_pc, 'needles', mtree_near.FINE_VARIANTS, 'Fine')):
+                for v in range(nv):
+                    me = mtree_near.tree_mesh(kind, '%s %s %d' % (lab, name, v), v, style)
+                    me.materials.append(nleaves)
+                    me.materials.append(trunk)
+                    pc_.objects.link(bpy.data.objects.new('%s %s %d' % (lab, name, v), me))
         fme = bpy.data.meshes.new(name + ' foliage')
         fob = bpy.data.objects.new(coll.name + ' ' + name, fme)
         coll.objects.link(fob)
@@ -845,6 +863,8 @@ def grow(context, coll, ter, foliage, ground_layers, s, hz, camera=None, sun=Non
         if near_pc is not None:
             _set_input(mod, 'Near plants', near_pc)
             _set_input(mod, 'Near distance', near_d)
+            _set_input(mod, 'Fine plants', fine_pc)
+            _set_input(mod, 'Fine distance', float(getattr(context.scene, 'terragen_fine_trees', mtree_near.FINE_DISTANCE)))
             fob['terragen_near_plants'] = near_pc.name
         if water is not None:
             _set_input(mod, 'Water', water)
@@ -1033,6 +1053,7 @@ def _near_update(self, context):
         for m in ob.modifiers:
             if m.type == 'NODES' and 'terragen_near_plants' in ob:
                 _set_input(m, 'Near distance', float(self.terragen_near_trees))
+                _set_input(m, 'Fine distance', float(self.terragen_fine_trees))
         ob.update_tag()
 
 
@@ -1049,6 +1070,7 @@ class VIEW3D_PT_terragen_foliage(bpy.types.Panel):
         from . import mtree_near
         if mtree_near.available():
             lay.prop(sc, 'terragen_near_trees')
+            lay.prop(sc, 'terragen_fine_trees')
         else:
             lay.label(text='Install Modular Tree for detailed near trees', icon='INFO')
         row = lay.row()
@@ -1100,12 +1122,16 @@ def register():
     bpy.types.Scene.terragen_foliage = CollectionProperty(type=TerragenFoliageLayer)
     bpy.types.Scene.terragen_foliage_index = IntProperty(default=0)
     bpy.types.Scene.terragen_near_trees = FloatProperty(
-        name='Detailed trees within', default=100.0, min=0.0, soft_max=500.0, unit='LENGTH', update=_near_update,
+        name='Detailed trees within', default=400.0, min=0.0, soft_max=500.0, unit='LENGTH', update=_near_update,
         description='Spruce and fir closer than this to the camera are grown in detail with Modular Tree, '
                     'when that extension is installed (0: never)')
+    bpy.types.Scene.terragen_fine_trees = FloatProperty(
+        name='Single needles within', default=30.0, min=0.0, soft_max=200.0, unit='LENGTH', update=_near_update,
+        description='Of the detailed trees, those closer than this have single needles (0: never)')
 
 
 def unregister():
+    del bpy.types.Scene.terragen_fine_trees
     del bpy.types.Scene.terragen_near_trees
     del bpy.types.Scene.terragen_foliage_index
     del bpy.types.Scene.terragen_foliage
