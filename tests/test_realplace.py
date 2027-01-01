@@ -4,6 +4,7 @@ with daylight saving, and the heights' sampling (north up, east right) from made
     python -m unittest tests.test_realplace          (with the bpy module)
 """
 import datetime
+import zlib
 import math
 import os
 import sys
@@ -82,3 +83,70 @@ class TestHeights(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+# ---------------------------------------------------------------- the Moon and Mars
+from io_import_terragen import planets as P  # noqa: E402
+
+# body, lat, east lon, UTC, and JPL Horizons' airless apparent azimuth and elevation of the sun
+# from that place (queried 2026-12-31; Mars sites as Horizons' geodetic coordinates)
+HORIZONS = [
+    ('MARS', 0.0, 137.4, (2027, 3, 15, 6, 30), 335.826975, -63.119876),
+    ('MARS', 0.0, -40.0, (2026, 8, 1, 12, 0), 256.599674, 16.662904),
+    ('MARS', -45.0, -60.0, (2025, 1, 10, 20, 0), 97.166172, -23.641745),
+    ('MARS', 18.44, 77.45, (2026, 8, 1, 12, 0), 62.085292, -78.569452),     # Jezero, near the nadir
+    ('MOON', -43.31, -11.36, (2026, 8, 1, 12, 0), 323.441105, 39.773270),   # Tycho
+    ('MOON', 30.0, 120.0, (2026, 3, 20, 6, 0), 119.788059, 41.512194),
+    ('MOON', 0.0, 0.0, (2027, 1, 1, 0, 0), 268.978044, -6.883917),
+    ('MOON', -89.5, 0.0, (2026, 12, 31, 12, 0), 269.187780, 1.015239),      # by the south pole
+]
+
+
+class TestPlanetSun(unittest.TestCase):
+    def test_against_horizons(self):
+        for body, lat, lon, t, az0, el0 in HORIZONS:
+            w = datetime.datetime(*t, tzinfo=datetime.timezone.utc)
+            az, el = P.sun_position(body, lat, lon, w)
+            tol = 0.05 if el0 < -70 else 0.02        # the bearing is touchy near the nadir
+            self.assertLess(abs((az - az0 + 180) % 360 - 180), tol, (body, lat, lon, t, az))
+            self.assertLess(abs(el - el0), 0.02, (body, lat, lon, t, el))
+
+    def test_solar_time_and_size(self):
+        w = datetime.datetime(2026, 8, 1, 12, 0, tzinfo=datetime.timezone.utc)
+        # the sun is highest at local noon
+        best = max(range(0, 360, 2), key=lambda lo: P.sun_position('MARS', 0.0, lo, w)[1])
+        self.assertLess(abs((P.local_solar_time('MARS', best, w) - 12.0 + 12) % 24 - 12), 0.1)
+        self.assertTrue(0.30 < P.sun_diameter('MARS', w) < 0.42)
+        self.assertTrue(0.52 < P.sun_diameter('MOON', w) < 0.55)
+
+
+class TestPlanetMaps(unittest.TestCase):
+    def test_area_lonlat(self):
+        import numpy as np
+        R = P.BODIES['MOON']['radius']
+        lats, lons = P.area_lonlat(10.0, 20.0, 100000.0, 11, R)
+        self.assertAlmostEqual(lats[5, 5], 10.0)
+        self.assertAlmostEqual(lons[5, 5], 20.0)
+        self.assertGreater(lats[-1, 5], lats[0, 5])             # rows run south to north
+        self.assertGreater(lons[5, -1], lons[5, 0])             # columns west to east
+        km_per_deg = R * math.pi / 180.0
+        self.assertAlmostEqual((lats[-1, 5] - lats[0, 5]) * km_per_deg, 100000.0, delta=1.0)
+        # over the south pole: every latitude stays on the globe
+        lats, lons = P.area_lonlat(-89.9, 0.0, 40000.0, 21, R)
+        self.assertTrue(np.all(lats >= -90.0))
+        self.assertLess(lats.min(), -89.95)      # a point within about a kilometre of the pole
+
+    def test_float_predictor(self):
+        # a tile stored as TIFF's floating-point predictor does it, read back
+        import numpy as np
+        vals = (np.arange(64, dtype=np.float32).reshape(8, 8) * 1.5 - 20.0)
+        planes = vals.astype('>f4').view(np.uint8).reshape(8, 8, 4).transpose(0, 2, 1).reshape(8, 32)
+        diff = np.diff(planes.astype(np.int16), axis=1, prepend=0).astype(np.uint8)
+        im = dict(comp=8, tw=8, th=8, tiled=True, pred=3, dtype=np.dtype('<f4'))
+        out = P.GeoTIFF._decode(None, im, zlib.compress(diff.tobytes()))
+        self.assertTrue(np.array_equal(out, vals.astype(np.float64)))
+
+    def test_sources(self):
+        self.assertIn('SLDEM2015', P.source_for('MOON', -10.0, 10.0)['name'])
+        self.assertIn('LOLA, 118', P.source_for('MOON', -89.0, -85.0)['name'])
+        self.assertIn('MESA', P.source_for('MARS', 18.0, 19.0)['name'])

@@ -121,7 +121,7 @@ altitude. The presets ship with the add-on in `presets/`.
 
 ![Mount Rainier at 8:00 and 18:00 on 1 August, from Terragen Real Place with the sun set by date](examples/renders/real_place_rainier.jpg)
 
-**Add > Terragen Real Place** builds a landscape from real elevations: give the latitude and
+**Add > Terragen Real Place** builds a landscape from real elevations (on the Earth, the Moon or Mars, below): give the latitude and
 longitude of the middle, how many kilometres across, and how many points (2049 and 4097 are made
 as large terrains). The heights come from the [Terrain Tiles on
 AWS](https://registry.opendata.aws/terrain-tiles/), free and with no key, read at the tile zoom
@@ -151,6 +151,40 @@ its compass bearing is the scene's heading, north up the terrain's +Y. The sideb
 Date** panel (N, Terragen tab) does the same for a landscape already made: set the place (or take
 it from the selected Real Place) and the time, read off the sun's bearing and height, and **Set Sun
 on Landscape** builds the selected Real Place or Terragen Landscape again with that sun.
+
+#### The Moon and Mars
+
+![Mount Sharp in Gale crater on Mars, and Copernicus crater on the Moon, from Terragen Real Place](examples/renders/real_place_mars_moon.jpg)
+
+Terragen Real Place's **Body** can be the Moon or Mars. Latitudes are planetocentric and
+longitudes east (Mars's 0 to 360 works too). Their heights come from single global maps that are
+read over the web a piece at a time, only the part under the area:
+
+- **Mars:** [MESA](https://registry.opendata.aws/mesa-mars-dem/) (Mitchell et al. 2026, MIT), an
+  18 m grid of the whole planet made from Mars Reconnaissance Orbiter CTX images and MOLA laser
+  altimetry, with a typical error of about 8 m (a few polar spots have no data and are filled from
+  their edges; 2% of the planet is filled in by the makers and smoother). It is on AWS, free, under
+  CC BY 4.0, which asks for credit: "MESA heights: Mitchell, Stucky de Quay, Goudge, Li, Quayum,
+  Freeman and Perron (2026), MIT, CC BY 4.0". Its overviews mean a wide area reads quickly.
+- **Moon:** from the [USGS Astrogeology Science Center](https://astrogeology.usgs.gov/search/map/moon_lro_lola_selene_kaguya_tc_dem_merge_60n60s_59m),
+  in the public domain: SLDEM2015, the merge of NASA's LOLA laser altimetry and JAXA's Kaguya
+  stereo images, 59 m between 60° south and 60° north (credit "NASA's LOLA team and JAXA's
+  SELENE/Kaguya team", Barker et al. 2016), and nearer the poles LOLA alone at 118 m. These maps
+  have no overviews, so only the rows under the points are read: about half a minute for 513 points.
+
+An area may take in a pole. The middle of the area's heights is put at 0 m (the terrain's
+`terragen_height_offset` says by how much), since there is no sea to measure from and the air
+thins upward from 0. With Ground cover and Atmosphere left at their defaults, Mars gets Terragen's
+Mars surface and a thinned version of its Mars air, and the Moon grey soil and a black sky with no
+air at all. There is no water, cloud or foliage. The sun is sized for the distance (a third smaller
+from Mars). Its date and time are on the Earth, in UTC, and the panel also gives the local solar
+time there (a 24th of the local day; a Mars day is 24 h 40 min, a lunar one 29.5 Earth days). The
+sidebar's Sun from Date panel has the same Body choice. The
+sun's place uses the IAU's models of the two bodies' spin and JPL's approximate orbits, and agrees
+with [JPL Horizons](https://ssd.jpl.nasa.gov/horizons/) to within 0.01° at the eight places and
+dates in tests/test_realplace.py, one of them by the Moon's south pole. As checks on the heights,
+Olympus Mons' summit reads 21,290 m (MOLA: 21,287 m), and Tycho, Copernicus and Shackleton
+craters 4.9, 4.0 and 4.1 km deep from rim to floor (published: about 4.7, 3.8 and 4.2 km).
 
 ### Large terrains and water to the horizon
 

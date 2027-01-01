@@ -12,4 +12,4 @@ tags = ["Import-Export"]
 
 [permissions]
 files = "Read Terragen terrain, surface, world and atmosphere files, and keep elevation tiles"
-network = "Fetch real elevations (Terrain Tiles on AWS) for Terragen Real Place"
+network = "Fetch real elevations for Terragen Real Place: the Earth's Terrain Tiles and Mars's MESA on AWS, and the Moon's maps from the USGS"

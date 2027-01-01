@@ -1,5 +1,5 @@
-"""Real places: a landscape from real elevations for an area of the Earth, and the sun's place in
-the sky for a date and time there.
+"""Real places: a landscape from real elevations for an area of the Earth, the Moon or Mars, and
+the sun's place in the sky for a date and time there (planets.py has the Moon and Mars).
 
 Heights come from the Terrain Tiles on the Registry of Open Data on AWS
 (https://registry.opendata.aws/terrain-tiles/), a global mosaic in Web Mercator tiles, read in
@@ -22,7 +22,7 @@ import datetime
 import bpy
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 
-from . import build, cover, foliage, formats, landscape, water_effects
+from . import atmosphere, build, cover, foliage, formats, landscape, planets, water_effects
 
 URL = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'
 TILE = 256
@@ -279,8 +279,15 @@ SUN_MODES = [('DATE', 'Date and time', "The sun's real place at this place, date
              ('ATMOSPHERE', 'From atmosphere', "The atmosphere preset's own sun")]
 
 
+BODIES = [('EARTH', 'Earth', 'Heights from the Terrain Tiles on AWS'),
+          ('MOON', 'Moon', "Heights from NASA's LOLA and JAXA's Kaguya, via the USGS"),
+          ('MARS', 'Mars', "Heights from MIT's MESA, on AWS")]
+
+
 def _sun_props():
     return dict(
+        body=EnumProperty(name='Body', items=BODIES, default='EARTH',
+                          description='The world the place is on: longitudes are east, latitudes planetocentric'),
         sun_mode=EnumProperty(name='Sun', items=SUN_MODES, default='DATE'),
         year=IntProperty(name='Year', default=2026, min=1800, max=2100),
         month=IntProperty(name='Month', default=7, min=1, max=12),
@@ -300,51 +307,125 @@ def _sun_props():
     )
 
 
+def when_of(p):
+    """The moment the settings name: on the Earth in their time zone, elsewhere in UTC."""
+    if p.body == 'EARTH':
+        return local_time(p.year, p.month, p.day, p.hour, p.minute, p.zone.strip(), p.utc_offset, p.dst)
+    return datetime.datetime(p.year, p.month, p.day, p.hour, p.minute, tzinfo=datetime.timezone.utc)
+
+
+def sun_at(body, lat, lon, when):
+    if body == 'EARTH':
+        return sun_position(lat, lon, when)
+    return planets.sun_position(body, lat, lon, when)
+
+
 def sun_of(p, lat, lon):
     """(heading, altitude) from a property holder with the sun settings, or None (atmosphere's)."""
     if p.sun_mode == 'ATMOSPHERE':
         return None
     if p.sun_mode == 'MANUAL':
         return p.sun_heading, p.sun_alt
-    when = local_time(p.year, p.month, p.day, p.hour, p.minute, p.zone.strip(), p.utc_offset, p.dst)
-    return sun_position(lat, lon, when)
+    return sun_at(p.body, lat, lon, when_of(p))
+
+
+def _draw_time(layout, p):
+    """The date, time and time zone (UTC off the Earth)."""
+    row = layout.row(align=True)
+    row.prop(p, 'year', text='')
+    row.prop(p, 'month', text='')
+    row.prop(p, 'day', text='')
+    row = layout.row(align=True)
+    row.prop(p, 'hour')
+    row.prop(p, 'minute')
+    if p.body != 'EARTH':
+        layout.label(text='Time on the Earth, UTC')
+        return True
+    layout.prop(p, 'zone')
+    if p.zone.strip():
+        if not zone_works(p.zone.strip()):
+            layout.label(text="Blender doesn't know this time zone", icon='ERROR')
+            return False
+    else:
+        row = layout.row(align=True)
+        row.prop(p, 'utc_offset')
+        row.prop(p, 'dst')
+    return True
+
+
+def _sun_lines(layout, p, lat, lon):
+    """The sun's bearing and height for the settings, and off the Earth the local solar time."""
+    try:
+        when = when_of(p)
+        az, el = sun_at(p.body, lat, lon, when)
+        layout.label(text='Sun %.1f° from north, %.1f° up' % (az, el), icon='LIGHT_SUN')
+        if p.body != 'EARTH':
+            layout.label(text='Local solar time %s' % _hhmm(planets.local_solar_time(p.body, lon, when)))
+        if el < (-0.83 if p.body == 'EARTH' else -0.27):
+            layout.label(text='The sun is below the horizon', icon='INFO')
+    except Exception as e:
+        layout.label(text=str(e), icon='ERROR')
+
+
+def _hhmm(h):
+    m = int(round(h * 60.0)) % 1440
+    return '%02d:%02d' % (m // 60, m % 60)
 
 
 def _draw_sun(layout, p):
     layout.prop(p, 'sun_mode')
     if p.sun_mode == 'DATE':
-        row = layout.row(align=True)
-        row.prop(p, 'year', text='')
-        row.prop(p, 'month', text='')
-        row.prop(p, 'day', text='')
-        row = layout.row(align=True)
-        row.prop(p, 'hour')
-        row.prop(p, 'minute')
-        layout.prop(p, 'zone')
-        if p.zone.strip():
-            if not zone_works(p.zone.strip()):
-                layout.label(text="Blender doesn't know this time zone", icon='ERROR')
-        else:
-            row = layout.row(align=True)
-            row.prop(p, 'utc_offset')
-            row.prop(p, 'dst')
+        _draw_time(layout, p)
     elif p.sun_mode == 'MANUAL':
         layout.prop(p, 'sun_heading')
         layout.prop(p, 'sun_alt')
 
 
 # ------------------------------------------------------------------ Add > Terragen Real Place
+def body_surface(body):
+    """Ground cover for the Moon and Mars when none is chosen: Mars's own preset, and for the
+    Moon that preset's layers in the greys of the lunar soil (an albedo of about 0.12)."""
+    layers = formats.read_srf(os.path.join(landscape.PRESETS, 'MartianPlain2.srf'))
+    if body == 'MOON':
+        for L, c in zip(layers, ((0.085, 0.083, 0.080), (0.115, 0.112, 0.108), (0.15, 0.146, 0.14))):
+            L.colour = c
+    return layers
+
+
+def body_atmosphere(body):
+    """The air for the Moon and Mars when none is chosen.  Mars: the colours of Terragen's Mars
+    preset, with its dust thinned to about 90 km of seeing at the ground and spread to about the
+    height of Mars's own air (a scale height of 11 km), since its haze is made for close views.
+    The Moon: none at all (a black sky, white sunlight, and only a little light back off the
+    ground)."""
+    atm = formats.read_chunks(os.path.join(landscape.PRESETS, 'Mars6_average.atm'))
+    atm['ATLI']['SUN ']['DIAM'] = 0.53 if body == 'MOON' else 0.35
+    if body == 'MARS':
+        atm['ATLI']['GHAZ'].update({'HVAL': 0.08, 'HHH ': 256.0, 'BVAL': 0.01, 'BHH ': 256.0,
+                                    'RVAL': 0.05, 'RHH ': 256.0})
+        atm['ATLI']['BGLI']['BRSC'] = 0.25        # thinner air, less light from the sky
+    if body == 'MOON':
+        a = atm['ATLI']
+        a['SUN '].update({'LIGC': (1.0, 0.98, 0.95), 'DIFC': (0.30, 0.29, 0.28), 'STRE': 2.0})
+        a['BGLI'].update({'BRSC': 0.06, 'UPSC': (0.12, 0.117, 0.112), 'SDSC': (0.12, 0.117, 0.112)})
+        a['LITA'].update({'CLDS': 0.0, 'GLOA': 0.0})
+        a['GHAZ'].update({'HVAL': 0.0, 'BVAL': 0.0, 'RVAL': 0.0})
+    return atm
+
+
 class ADD_OT_terragen_real(bpy.types.Operator):
-    """Make a landscape from real elevations for an area of the Earth, read from the web
-    (Terrain Tiles on AWS), with the sun where it stands there at a date and time"""
+    """Make a landscape from real elevations for an area of the Earth, the Moon or Mars, read from
+    the web, with the sun where it stands there at a date and time"""
     bl_idname = 'object.terragen_real_add'
     bl_label = 'Terragen Real Place'
     bl_options = {'REGISTER', 'UNDO', 'PRESET'}
 
-    latitude: FloatProperty(name='Latitude', default=47.8013, min=-85.0, max=85.0, precision=5,
-                            description='Of the middle of the area, degrees north (negative south)')
-    longitude: FloatProperty(name='Longitude', default=-123.7108, min=-180.0, max=180.0, precision=5,
-                             description='Of the middle of the area, degrees east (negative west)')
+    latitude: FloatProperty(name='Latitude', default=47.8013, min=-90.0, max=90.0, precision=5,
+                            description='Of the middle of the area, degrees north (negative south); '
+                                        'on the Earth within 85 degrees')
+    longitude: FloatProperty(name='Longitude', default=-123.7108, min=-180.0, max=360.0, precision=5,
+                             description='Of the middle of the area, degrees east (negative west, or 180 to 360 '
+                                         'as on maps of Mars)')
     area: FloatProperty(name='Across', default=20.0, min=0.2, max=500.0, unit='NONE',
                         description='The width of the square area, kilometres')
     size: EnumProperty(name='Points', default='1025', items=[
@@ -353,8 +434,8 @@ class ADD_OT_terragen_real(bpy.types.Operator):
     detail: EnumProperty(name='Tile detail', default='AUTO', items=[
         ('AUTO', 'To the spacing', 'The tiles whose own spacing is no coarser than the points\''),
         ('FINER', 'One finer', 'One zoom level finer than that, for a little more detail between the points')])
-    curvature: BoolProperty(name="Earth's curve", default=True,
-                            description='Lower the land with distance from the middle as the Earth curves away')
+    curvature: BoolProperty(name="Planet's curve", default=True,
+                            description='Lower the land with distance from the middle as the world curves away')
     surface: EnumProperty(name='Ground cover', items=landscape.SURFACES, default='DEFAULT')
     atmosphere: EnumProperty(name='Atmosphere', items=landscape.ATMOSPHERES, default='DEFAULT')
     sea: BoolProperty(name='Sea at sea level', default=True,
@@ -367,6 +448,7 @@ class ADD_OT_terragen_real(bpy.types.Operator):
     def draw(self, context):
         lay = self.layout
         lay.use_property_split = True
+        lay.prop(self, 'body')
         col = lay.column(align=True)
         col.prop(self, 'latitude')
         col.prop(self, 'longitude')
@@ -376,80 +458,124 @@ class ADD_OT_terragen_real(bpy.types.Operator):
         col.prop(self, 'detail')
         spacing = self.area * 1000.0 / (int(self.size) - 1)
         lay.label(text='A point every %.1f m' % spacing)
+        if self.body != 'EARTH':
+            src = planets.source_for(self.body, max(self.latitude - 0.5, -90.0), min(self.latitude + 0.5, 90.0))
+            lay.label(text=src['name'])
         lay.prop(self, 'curvature')
         lay.prop(self, 'surface')
         lay.prop(self, 'atmosphere')
+        if self.body != 'EARTH' and 'DEFAULT' in (self.surface, self.atmosphere):
+            lay.label(text="Default: the %s's own" % self.body.title())
         _draw_sun(lay, self)
         if self.sun_mode == 'DATE':
-            try:
-                az, el = sun_of(self, self.latitude, self.longitude)
-                lay.label(text='Sun %.1f° from north, %.1f° up' % (az, el), icon='LIGHT_SUN')
-            except Exception as e:
-                lay.label(text=str(e), icon='ERROR')
-        lay.prop(self, 'sea')
-        lay.prop(self, 'horizon_water')
-        lay.prop(self, 'clouds')
-        lay.prop(self, 'foliage')
+            _sun_lines(lay, self, self.latitude, self.longitude)
+        if self.body == 'EARTH':
+            lay.prop(self, 'sea')
+            lay.prop(self, 'horizon_water')
+            lay.prop(self, 'clouds')
+            lay.prop(self, 'foliage')
 
     def execute(self, context):
         import numpy as np
         points = int(self.size)
         size = self.area * 1000.0
         wm = context.window_manager
+        earth = self.body == 'EARTH'
+        lon = self.longitude if earth or self.longitude <= 180.0 else self.longitude - 360.0
+        if earth and lon > 180.0:
+            lon -= 360.0
         try:
-            zoom = zoom_for(self.latitude, size / (points - 1))
-            if self.detail == 'FINER':
-                zoom = min(zoom + 1, MAX_ZOOM)
+            if earth and abs(self.latitude) > 85.0:
+                raise ValueError("The Earth's tiles stop at 85 degrees north and south")
             wm.progress_begin(0.0, 1.0)
             try:
-                h, spacing, zoom, bounds = fetch_heights(self.latitude, self.longitude, size, points, zoom,
-                                                         progress=wm.progress_update)
+                if earth:
+                    zoom = zoom_for(self.latitude, size / (points - 1))
+                    if self.detail == 'FINER':
+                        zoom = min(zoom + 1, MAX_ZOOM)
+                    h, spacing, zoom, bounds = fetch_heights(self.latitude, lon, size, points, zoom,
+                                                             progress=wm.progress_update)
+                    read_at = None
+                else:
+                    h, spacing, src, bounds, read_at = planets.fetch_heights(
+                        self.body, self.latitude, lon, size, points, progress=wm.progress_update,
+                        finer=self.detail == 'FINER')
             finally:
                 wm.progress_end()
-            sun = sun_of(self, self.latitude, self.longitude)
+            sun = sun_of(self, self.latitude, lon)
             layers = None
             if self.surface == 'CUSTOM':
                 layers = cover.layers_from_scene(context.scene) or None
             elif self.surface != 'DEFAULT':
                 layers = formats.read_srf(os.path.join(landscape.PRESETS, self.surface))
-            atmos = None if self.atmosphere == 'DEFAULT' else formats.read_chunks(os.path.join(landscape.PRESETS, self.atmosphere))
+            elif not earth:
+                layers = body_surface(self.body)
+            if self.atmosphere != 'DEFAULT':
+                atmos = formats.read_chunks(os.path.join(landscape.PRESETS, self.atmosphere))
+            else:
+                atmos = None if earth else body_atmosphere(self.body)
         except (OSError, ValueError, PermissionError, formats.TerragenFormatError) as e:
             self.report({'ERROR'}, str(e))
             return {'CANCELLED'}
-        if self.sea:
-            sea = h <= 0.0
-            h[sea] = np.minimum(h[sea], SEA_FLOOR)
+        sea = self.sea and earth
+        base = 0.0
+        if not earth:
+            # no sea to measure from: the area's middle height is put at 0, so the air (which
+            # thins upward from 0) sits on the land whether it lies in Hellas or on Olympus Mons
+            base = float(np.median(h))
+            h = h - base
+        if sea:
+            under = h <= 0.0
+            h[under] = np.minimum(h[under], SEA_FLOOR)
+        # the curve: the Earth's with light's usual bend (seven eighths), elsewhere the body's own
+        radius = 6371000.0 / 0.87 if earth else planets.BODIES[self.body]['radius']
         if self.curvature:
-            h = curve(h, spacing)
+            h = curve(h, spacing, radius)
         terrain = formats.Terrain(points, points, spacing, h.ravel())
-        world = landscape.landscape_world(sun, 0.0 if self.sea else None, spacing)
+        world = landscape.landscape_world(sun, 0.0 if sea else None, spacing)
+        if not earth and sun is not None and self.sun_mode == 'DATE':
+            # the sun's own size from there (Mars: about two thirds of the Earth's)
+            world['ATLI']['SUN ']['DIAM'] = planets.sun_diameter(self.body, when_of(self))
         large = points > 1025
-        name = 'Real %.3f %.3f' % (self.latitude, self.longitude)
-        old_r = build.PLANET_RADIUS
+        name = ('Real %.3f %.3f' if earth else self.body.title() + ' %.3f %.3f') % (self.latitude, lon)
+        old_r, old_air = build.PLANET_RADIUS, atmosphere.EARTH_RADIUS
         if self.curvature:
-            build.PLANET_RADIUS = 6371000.0 / 0.87
+            build.PLANET_RADIUS = radius
+        if not earth:
+            atmosphere.EARTH_RADIUS = radius
         try:
             made = build.import_scene(context, terrain, layers, world, atmos, name=name,
-                                      water='ON' if self.sea else 'OFF', clouds='AUTO' if self.clouds else 'OFF',
-                                      large=large, horizon_water=self.horizon_water and self.sea,
-                                      effects=[], foliage=foliage.layers_for_build(context.scene) if self.foliage else None)
+                                      water='ON' if sea else 'OFF',
+                                      clouds='AUTO' if self.clouds and earth else 'OFF',
+                                      large=large, horizon_water=self.horizon_water and sea, effects=[],
+                                      foliage=foliage.layers_for_build(context.scene) if self.foliage and earth else None)
         finally:
-            build.PLANET_RADIUS = old_r
-        names, lines = credits_for(*bounds)
+            build.PLANET_RADIUS, atmosphere.EARTH_RADIUS = old_r, old_air
+        if earth:
+            names, lines = credits_for(*bounds)
+        else:
+            lines = [src['credit']]
         ter = made.get('terrain')
         if ter is not None:
-            ter['terragen_place'] = (self.latitude, self.longitude)
+            ter['terragen_place'] = (self.latitude, lon)
+            ter['terragen_body'] = self.body
+            ter['terragen_height_offset'] = base
             ter['terragen_bounds'] = bounds
-            ter['terragen_tile_zoom'] = zoom
+            if earth:
+                ter['terragen_tile_zoom'] = zoom
+            else:
+                ter['terragen_height_source'] = src['name']
+                ter['terragen_height_read_at'] = read_at
             ter['terragen_height_credit'] = '; '.join(lines)
         cover.remember(made, 'real', self)
         if self.surface == 'CUSTOM' and layers:
             cover.mark_custom(made)
         # the sun tool's place follows the last place made
         pl = context.scene.terragen_place
-        pl.latitude, pl.longitude = self.latitude, self.longitude
-        print('Terragen Real Place: zoom %d tiles, %.1f m between points, heights %.0f to %.0f m; credit: %s'
-              % (zoom, spacing, float(h.min()), float(h.max()), '; '.join(lines)))
+        pl.body, pl.latitude, pl.longitude = self.body, self.latitude, lon
+        how = ('zoom %d tiles' % zoom) if earth else ('%s read at %.0f m' % (src['name'], read_at))
+        print('Terragen Real Place: %s, %.1f m between points, heights %.0f to %.0f m; credit: %s'
+              % (how, spacing, float(h.min()) + base, float(h.max()) + base, '; '.join(lines)))
         self.report({'INFO'}, 'Heights: ' + '; '.join(lines))
         return {'FINISHED'}
 
@@ -457,14 +583,13 @@ class ADD_OT_terragen_real(bpy.types.Operator):
 # ------------------------------------------------------------------ sidebar: Sun from Date
 class TerragenPlace(bpy.types.PropertyGroup):
     latitude: FloatProperty(name='Latitude', default=47.8013, min=-90.0, max=90.0, precision=5)
-    longitude: FloatProperty(name='Longitude', default=-123.7108, min=-180.0, max=180.0, precision=5)
+    longitude: FloatProperty(name='Longitude', default=-123.7108, min=-180.0, max=360.0, precision=5)
     __annotations__.update(_sun_props())
 
 
 def _place_sun(context):
     pl = context.scene.terragen_place
-    return sun_position(pl.latitude, pl.longitude,
-                        local_time(pl.year, pl.month, pl.day, pl.hour, pl.minute, pl.zone.strip(), pl.utc_offset, pl.dst))
+    return sun_at(pl.body, pl.latitude, pl.longitude, when_of(pl))
 
 
 class TERRAGEN_OT_place_from_landscape(bpy.types.Operator):
@@ -481,6 +606,7 @@ class TERRAGEN_OT_place_from_landscape(bpy.types.Operator):
     def execute(self, context):
         props = cover._made_by(context)[1]['props']
         pl = context.scene.terragen_place
+        pl.body = props.get('body', 'EARTH')
         pl.latitude, pl.longitude = props['latitude'], props['longitude']
         return {'FINISHED'}
 
@@ -505,8 +631,16 @@ class TERRAGEN_OT_sun_apply(bpy.types.Operator):
             return {'CANCELLED'}
         coll, how = cover._made_by(context)
         props = dict(how['props'])
+        pl = context.scene.terragen_place
         if how['kind'] == 'real':
-            props.update(sun_mode='MANUAL', sun_heading=az, sun_alt=el)
+            same = (pl.body, round(pl.latitude, 4), round(pl.longitude % 360.0, 4)) == \
+                (props.get('body', 'EARTH'), round(props['latitude'], 4), round(props['longitude'] % 360.0, 4))
+            if same:
+                # the date and time go with it, so the sun is sized for there and then
+                props.update(sun_mode='DATE', **{k: getattr(pl, k) for k in
+                                                 ('year', 'month', 'day', 'hour', 'minute', 'zone', 'utc_offset', 'dst')})
+            else:
+                props.update(sun_mode='MANUAL', sun_heading=az, sun_alt=el)
         else:
             props.update(atmosphere_sun=False, sun_heading=az, sun_alt=max(el, -10.0))
         coll['terragen_made_by'] = {'kind': how['kind'], 'props': props}
@@ -525,33 +659,14 @@ class VIEW3D_PT_terragen_place(bpy.types.Panel):
         pl = context.scene.terragen_place
         lay = self.layout
         lay.use_property_split = True
+        lay.prop(pl, 'body')
         col = lay.column(align=True)
         col.prop(pl, 'latitude')
         col.prop(pl, 'longitude')
         lay.operator('terragen.place_from_landscape', icon='WORLD')
-        row = lay.row(align=True)
-        row.prop(pl, 'year', text='')
-        row.prop(pl, 'month', text='')
-        row.prop(pl, 'day', text='')
-        row = lay.row(align=True)
-        row.prop(pl, 'hour')
-        row.prop(pl, 'minute')
-        lay.prop(pl, 'zone')
-        if pl.zone.strip():
-            if not zone_works(pl.zone.strip()):
-                lay.label(text="Blender doesn't know this time zone", icon='ERROR')
-                return
-        else:
-            row = lay.row(align=True)
-            row.prop(pl, 'utc_offset')
-            row.prop(pl, 'dst')
-        try:
-            az, el = _place_sun(context)
-            lay.label(text='Sun %.1f° from north, %.1f° up' % (az, el), icon='LIGHT_SUN')
-            if el < -0.83:
-                lay.label(text='The sun is below the horizon', icon='INFO')
-        except Exception as e:
-            lay.label(text=str(e), icon='ERROR')
+        if not _draw_time(lay, pl):
+            return
+        _sun_lines(lay, pl, pl.latitude, pl.longitude)
         lay.operator('terragen.sun_apply', icon='LIGHT_SUN')
 
 
