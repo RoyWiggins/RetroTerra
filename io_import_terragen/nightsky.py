@@ -44,6 +44,8 @@ LIMIT_DARK = 7.3          # the faintest stars in a dark sky (a long exposure sh
 EXTINCTION = {'EARTH': 0.22, 'MARS': 0.5, 'MOON': 0.0}     # magnitudes per air mass at the zenith
 STAR_PIXELS = 0.75        # a faint star's radius, pixels
 STAR_GAIN = 1.2           # the brightness of a magnitude 1 star's middle
+HALO_MAG = 1.0            # stars and planets brighter than this get a glow
+HALO_PEAK = 0.05          # the glow's middle for a magnitude 1 star (Venus about 0.7)
 SOFT_GAIN = 3.5          # makes up for the soft edge of each point
 STAR_SLOPE = 0.32         # brightness falls by 10 ** -slope per magnitude (the eye's and a photo's, not 0.4)
 
@@ -438,20 +440,36 @@ def _star_material():
     return m
 
 
+def star_points(vecs, mags, temps, limit):
+    """Each star's point: (radius in pixels, brightness, colour temperature, direction).  Faint
+    stars are a fixed size, bright ones a little bigger; brightness fades to nothing at the limit
+    so no star pops in.  The brightest (below magnitude HALO_MAG: Venus, Jupiter, Sirius and a
+    few more) also get a second, wider and fainter point on top: a small hard core in a soft
+    glow, as a camera's lens shows them."""
+    bright = STAR_GAIN * 10.0 ** (-STAR_SLOPE * (mags - 1.0))
+    fade = np.clip((limit - mags) / 0.8, 0.0, 1.0)
+    size = STAR_PIXELS * (1.0 + 0.2 * np.clip(2.5 - mags, 0.0, 7.0))
+    bright = SOFT_GAIN * bright * fade / (size / STAR_PIXELS) ** 1.4
+    h = mags < HALO_MAG
+    if h.any():
+        hm = mags[h]
+        hsize = STAR_PIXELS * (2.5 + 2.0 * (HALO_MAG - hm))
+        hbright = HALO_PEAK * 10.0 ** (-0.21 * (hm - HALO_MAG)) * fade[h]
+        size = np.concatenate([size, hsize])
+        bright = np.concatenate([bright, hbright])
+        temps = np.concatenate([temps, temps[h]])
+        vecs = np.vstack([vecs, vecs[h] * 0.999])       # just in front, so the two add
+    return size, bright, temps, vecs
+
+
 def star_object(name, collection, vecs, mags, temps, limit):
     """The stars as a point cloud round the camera: vertices on a unit sphere (scaled by the
     handler to just inside the camera's far clip), each with its size in pixels and brightness."""
     bpy = _bpy()
+    size, bright, temps, vecs = star_points(vecs, mags, temps, limit)
     me = bpy.data.meshes.new(name)
     me.vertices.add(len(vecs))
     me.vertices.foreach_set('co', vecs.astype(np.float32).ravel())
-    # faint stars a fixed size, bright ones a little bigger, as in a photograph; the
-    # brightness fades to nothing at the limit so no star pops in
-    bright = STAR_GAIN * 10.0 ** (-STAR_SLOPE * (mags - 1.0))
-    fade = np.clip((limit - mags) / 0.8, 0.0, 1.0)
-    # the brightest (Sirius, Jupiter, Venus) a little glow, as in a photograph
-    size = STAR_PIXELS * (1.0 + 0.55 * np.clip(2.5 - mags, 0.0, 7.0))
-    bright = SOFT_GAIN * bright * fade / (size / STAR_PIXELS) ** 1.4
     for nm, vals in (('size', size), ('brightness', bright), ('temperature', temps)):
         a = me.attributes.new(nm, 'FLOAT', 'POINT')
         a.data.foreach_set('value', vals.astype(np.float32))

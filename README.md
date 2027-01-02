@@ -210,7 +210,8 @@ Sun from Date panel rebuilds a landscape with the night for a new time.
   turned by the same models of their spin as their sun. Against astropy, seven bright stars from
   two places come within 0.008° (what's left is nutation and aberration, which are left out).
 - **How they look:** each star is a soft point of light a fixed one and a half pixels across (up to
-  about eight, with a glow, for the brightest), whatever the lens and the image size, coloured by its B-V index and
+  about four for the brightest, which also get a soft glow some twenty pixels across for Venus, as
+  a lens shows them), whatever the lens and the image size, coloured by its B-V index and
   as bright as its magnitude, dimmed through more air near the horizon (none on the Moon, more on
   dusty Mars). They fade in through twilight: the faintest shown is magnitude 7.3 on a dark
   night (a long exposure's, more than the eye's 6.5), about 4 at the end of civil twilight, and
