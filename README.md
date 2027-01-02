@@ -258,6 +258,23 @@ dense haze.
 
 ![Before and after: cloud height, clouds after sunset, and stars dimmed by haze](examples/renders/cloud_fixes_before_after.jpg)
 
+**Twilight sky** (on for real places; off by default, and in the options, for imported scenes and
+Terragen Landscape) lights the air by where the sun's own rays reach it. Terragen's sky lights
+every point of the air as if the sun's ray to it crossed the low air at the camera, so once the
+sun has set no air is lit and the sky goes one plain colour all round. With Twilight sky, the air
+above the Earth's shadow stays lit by reddened sunlight, so the sky keeps a warm band toward
+where the sun set until it is some 6 to 9 degrees down, and the horizon opposite darkens under
+the Earth's shadow. The sky's own light fades as the shadow rises over the air around, and the
+sky is drawn a little brighter than that, as a photograph exposed for the twilight would be;
+the clouds go with it. The engine's air is about three times lower than the Earth's, so the
+shadow is worked out on a planet smaller by as much, and the light's reddening past the horizon
+strengthened to match. Everything in the atmosphere file still applies: its sky, haze and
+sunset colours, haze densities and heights, glow, sky light and cloud shading. It changes
+nothing with the sun above 20 degrees, and little down to a few degrees. It takes a few seconds
+longer to prepare the sky.
+
+![Twilight sky beside Blender's physical sky, from 5 degrees up to 12 down](examples/renders/twilight_sky_check.jpg)
+
 Left out for now: Uranus and Neptune, the Earth as a disc in the lunar sky and Mars's moons,
 Saturn's rings in its brightness, the Moon's real face (its seas are noise), the stars between
 magnitudes 7.5 and 11.5 (in neither the catalogue nor NASA's map), airglow and light pollution,

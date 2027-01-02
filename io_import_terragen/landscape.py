@@ -92,6 +92,7 @@ class ADD_OT_terragen_landscape(bpy.types.Operator):
     water_effects: EnumProperty(name='Water effects', default='NONE', items=water_effects.WHICH[1:],
                                 description='Surf, whitecaps, ice, lava and ripples on the water')
     clouds: BoolProperty(name='Clouds', default=True, description="The atmosphere's cloud layer")
+    twilight: BoolProperty(name='Twilight sky', default=False, description="Light the air by where the sun's own rays reach it, so the sky keeps a sunset's glow toward the sun, the Earth's shadow and the pink band above it after the sun has gone down (Terragen's own sky goes one plain colour all round once the sun sets). The atmosphere's colours, haze, sunset reddening, glow and sky light all still apply; a little slower to prepare")
     step: IntProperty(name='Mesh step', default=1, min=1, max=16,
                       description='Use every Nth grid point (1: every point)')
     large: BoolProperty(name='Large terrain', default=False,
@@ -138,6 +139,7 @@ class ADD_OT_terragen_landscape(bpy.types.Operator):
         sub.prop(self, 'horizon_water')
         sub.prop(self, 'water_effects')
         col.prop(self, 'clouds')
+        col.prop(self, 'twilight')
         col.prop(self, 'foliage')
 
     def execute(self, context):
@@ -163,7 +165,8 @@ class ADD_OT_terragen_landscape(bpy.types.Operator):
                                   large=self.large, horizon_water=self.horizon_water,
                                   tiles=self.tiles,
                                   effects=water_effects.from_scene(context.scene) if self.water_effects == 'CUSTOM' else [],
-                                  foliage=foliage.layers_for_build(context.scene) if self.foliage else None)
+                                  foliage=foliage.layers_for_build(context.scene) if self.foliage else None,
+                                  twilight=self.twilight)
         cover.remember(made, 'landscape', self)
         if self.surface == 'CUSTOM' and layers:
             cover.mark_custom(made)

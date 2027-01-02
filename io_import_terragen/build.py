@@ -2171,9 +2171,18 @@ def build_clouds(name, terrain, s, collection, haze=None, pixel_angle=None):
         ks, ka = CLOUD_SUN, CLOUD_AMB
     lit = T.math('MULTIPLY', phase, sun_t)
     comb = T.node('ShaderNodeCombineXYZ')
+    tw_gain, tw_share = 1.0, 1.0
+    if s.get('twilight'):
+        # with the twilight sky the clouds' sky light fades as the sky's does, and the clouds
+        # are drawn as bright as the sky behind them is
+        from . import atmosphere
+        A = haze['atmosphere'] if haze and haze.get('atmosphere') is not None else \
+            atmosphere.Atmosphere(s, terrain.w, terrain.h, terrain.scale)
+        camg = [v / scale for v in s['camera']]
+        tw_gain, tw_share = A.twilight_gain(camg), A.twilight_share(camg)
     for k, axis in enumerate('XYZ'):
-        toward = u0 * sl * s['sky_light_toward'][k]
-        rest = u0 * sl * (s['sky_light_up'][k] + s['sky_light_away'][k])
+        toward = u0 * sl * s['sky_light_toward'][k] * tw_share
+        rest = u0 * sl * (s['sky_light_up'][k] + s['sky_light_away'][k]) * tw_share
         col = T.math('ADD', T.math('MULTIPLY', lit, tint_k[k] * ks * sunc[k]),
                      T.math('MULTIPLY', T.math('ADD', T.math('MULTIPLY', sun_t, toward), rest), tint_k[k] * ka))
         T.link(col, comb.inputs[axis])
@@ -2181,6 +2190,8 @@ def build_clouds(name, terrain, s, collection, haze=None, pixel_angle=None):
         sock.node.name = sock.node.label = lab
     comb.name = comb.label = 'Cloud colour'
     em = T.node('ShaderNodeEmission')
+    if tw_gain != 1.0:
+        em.inputs['Strength'].default_value = tw_gain
     see = T.node('ShaderNodeBsdfTransparent')
     mix = T.node('ShaderNodeMixShader')
     T.link(T.math('SUBTRACT', 1.0, trans), mix.inputs[0])
@@ -2383,8 +2394,9 @@ def build_world(name, s, style='TERRAGEN', sun_obj=None, strength=1.0, terrain=N
             sky.sun_disc = False      # the Sun light is the sun
         if hasattr(sky, 'sun_elevation'):
             sky.sun_elevation = math.radians(s['sun_alt'])
-            # the sky texture's rotation is measured from +x, counter-clockwise
-            sky.sun_rotation = math.radians(90.0 - s['sun_heading'])
+            # the sky texture's rotation is the sun's heading itself, clockwise from +y as
+            # Terragen's is (checked against the sun lamp's shadows)
+            sky.sun_rotation = math.radians(s['sun_heading'])
         if hasattr(sky, 'air_density'):
             sky.air_density = 1.0
         if hasattr(sky, 'dust_density'):
@@ -2829,7 +2841,7 @@ def _fade_foliage(ob, s, scale, n):
 def import_scene(context, terrain, layers=None, world=None, atmosphere=None, name='Terragen',
                  step=1, smooth=True, material=True, water='AUTO', sun=True, sky='TERRAGEN',
                  camera=True, settings=True, edge=1.0, bump_strength=1.0, haze=True, clouds='AUTO',
-                 large=False, horizon_water=False, tiles=0, effects=None, foliage=None):
+                 large=False, horizon_water=False, tiles=0, effects=None, foliage=None, twilight=False):
     """Adds the scene to a new collection and returns it.  water: 'AUTO' (when the world has a
     water level, or the terrain dips below the default one), 'ON' or 'OFF'.  large: the terrain as
     a coarse flat mesh that Cycles dices to about a pixel and the material lifts to the heights
@@ -2838,7 +2850,10 @@ def import_scene(context, terrain, layers=None, world=None, atmosphere=None, nam
     terrain repeats this many times further out on every side (the generator's subdivide and
     displace terrains join seamlessly; others show a seam), as a large terrain.  effects: what is on
     the water, as water_effects.from_world gives it (None: what the world file has).  foliage:
-    foliage layers (foliage.DEFAULTS or the panel's) to scatter over the terrain, or None."""
+    foliage layers (foliage.DEFAULTS or the panel's) to scatter over the terrain, or None.
+    twilight: the twilight sky (atmosphere.Atmosphere._twilight_table): the air lit by the sun
+    where its own ray reaches it, so the sky keeps the sunset's glow, the Earth's shadow and the
+    pink band above it after the sun has set (Terragen's own sky has none of them)."""
     global _TILE
     if tiles > 0:
         large = True
@@ -2846,17 +2861,39 @@ def import_scene(context, terrain, layers=None, world=None, atmosphere=None, nam
     try:
         return _import_scene(context, terrain, layers, world, atmosphere, name, step, smooth, material, water, sun, sky,
                              camera, settings, edge, bump_strength, haze, clouds, large, horizon_water, tiles, effects,
-                             foliage)
+                             foliage, twilight)
     finally:
         _TILE = None
 
 
 def _import_scene(context, terrain, layers, world, atmosphere, name, step, smooth, material, water, sun, sky,
                   camera, settings, edge, bump_strength, haze, clouds, large, horizon_water, tiles, effects,
-                  foliage=None):
+                  foliage=None, twilight=False):
+    global CLOUD_SUNSET
     if effects is None:
         effects = water_effects.from_world(world)[0]
     s = formats.scene_settings(terrain, world, atmosphere)
+    s['twilight'] = bool(twilight)
+    old_sunset = CLOUD_SUNSET
+    if twilight and CLOUD_SUNSET is None and s['sun_alt'] < 0.0:
+        # the clouds catch the sun's reddened light until the Earth's shadow passes them, as on
+        # a real place (realplace.py sets this itself, with the night's plan)
+        import numpy as np
+        from . import nightsky
+        ground = float(np.median(np.asarray(terrain.heights, float)))
+        CLOUD_SUNSET = nightsky.sunset_light(s['sun_alt'], s['clouds']['altitude'] * terrain.scale,
+                                             nightsky.haze_extinction(s, ground))
+    try:
+        return _build_scene(context, terrain, layers, world, atmosphere, name, step, smooth, material, water, sun,
+                            sky, camera, settings, edge, bump_strength, haze, clouds, large, horizon_water, tiles,
+                            effects, foliage, s)
+    finally:
+        CLOUD_SUNSET = old_sunset
+
+
+def _build_scene(context, terrain, layers, world, atmosphere, name, step, smooth, material, water, sun, sky,
+                 camera, settings, edge, bump_strength, haze, clouds, large, horizon_water, tiles, effects,
+                 foliage, s):
     hz = None
     if haze and sky == 'TERRAGEN':
         hz = engine_haze(s, terrain) if ENGINE_ATMOSPHERE else haze_settings(s, terrain.scale)

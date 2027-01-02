@@ -96,6 +96,8 @@ class IMPORT_SCENE_OT_terragen(bpy.types.Operator, ImportHelper):
         ('TERRAGEN', 'Terragen colours', 'A sky from the atmosphere\'s sky and haze colours'),
         ('PHYSICAL', 'Physical sky', 'Blender\'s sky texture, with the sun where Terragen has it'),
         ('NONE', 'Keep', 'Leave the scene\'s world as it is')])
+    twilight: BoolProperty(name='Twilight sky', default=False,
+                           description="Light the air by where the sun's own rays reach it, so the sky keeps a sunset's glow toward the sun, the Earth's shadow and the pink band above it after the sun has gone down (Terragen's own sky goes one plain colour all round once the sun sets). The atmosphere's colours, haze, sunset reddening, glow and sky light all still apply; a little slower to prepare (Terragen colours sky only)")
     camera: BoolProperty(name='Camera', default=True)
     settings: BoolProperty(name='Render settings', default=True,
                            description='Image size and exposure from the world file')
@@ -131,6 +133,8 @@ class IMPORT_SCENE_OT_terragen(bpy.types.Operator, ImportHelper):
         col.prop(self, 'clouds')
         col.prop(self, 'sun')
         col.prop(self, 'sky')
+        sub = col.column(); sub.active = self.sky == 'TERRAGEN'
+        sub.prop(self, 'twilight')
         col.prop(self, 'haze')
         col.prop(self, 'camera')
         col.prop(self, 'settings')
@@ -172,7 +176,8 @@ class IMPORT_SCENE_OT_terragen(bpy.types.Operator, ImportHelper):
                            bump_strength=self.bump_strength, haze=self.haze,
                            clouds=self.clouds, large=self.large, horizon_water=self.horizon_water,
                            tiles=self.tiles, effects=effects,
-                           foliage=foliage.layers_for_build(context.scene) if self.foliage else None)
+                           foliage=foliage.layers_for_build(context.scene) if self.foliage else None,
+                           twilight=self.twilight)
         cover.remember(made, 'import', self)
         if self.custom_cover and context.scene.terragen_cover:
             cover.mark_custom(made)

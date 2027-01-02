@@ -46,3 +46,47 @@ class AtmosphereTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+@unittest.skipIf(atmosphere.np is None, 'needs numpy')
+class TwilightSkyTest(unittest.TestCase):
+    """The Twilight sky option: the air lit by where the sun's own rays reach it."""
+
+    def sky(self, alt, twilight, heading=290.0):
+        s = settings('Standard_average.atm')
+        s['sun_alt'], s['sun_heading'], s['twilight'] = alt, heading, twilight
+        A = atmosphere.Atmosphere(s, 257, 257, 30.0)
+        return A.sky_image([128.0, 128.0, 20.0], 256, 128)
+
+    def column(self, heading):
+        # sky_image's columns: u = 0.5 - atan2(y, x) / 2pi, heading clockwise from +y
+        h = math.radians(heading)
+        return int(((0.5 - math.atan2(math.cos(h), math.sin(h)) / (2 * math.pi)) % 1.0) * 256)
+
+    def test_off_is_the_engine_sky(self):
+        s = settings('Standard_average.atm')
+        s['sun_alt'] = -2.0
+        plain = atmosphere.Atmosphere(s, 257, 257, 30.0).sky_image([128.0, 128.0, 20.0], 64, 32)
+        s['twilight'] = False
+        off = atmosphere.Atmosphere(s, 257, 257, 30.0).sky_image([128.0, 128.0, 20.0], 64, 32)
+        self.assertTrue((plain == off).all())
+
+    def test_day_sky_unchanged(self):
+        # above the horizon (below it the land hides the sky)
+        a, b = self.sky(30.0, False)[64:, :, :3], self.sky(30.0, True)[64:, :, :3]
+        self.assertLess(abs(a - b).max() / a.max(), 0.03)
+
+    def test_after_sunset_glow_toward_the_sun(self):
+        row = int((math.radians(2.0) + math.pi / 2) / math.pi * 128)
+        old, new = self.sky(-2.0, False), self.sky(-2.0, True)
+        sun, away = self.column(290.0), self.column(110.0)
+        # Terragen's own sky is the same all round once the sun has set
+        self.assertAlmostEqual(old[row, sun, 0], old[row, away, 0], delta=0.01 * old[row, sun, 0] + 1e-4)
+        # the twilight sky glows warm toward where the sun set, and darker away from it
+        self.assertGreater(new[row, sun, 0], 3.0 * new[row, away, 0])
+        self.assertGreater(new[row, sun, 0], new[row, sun, 2])
+
+    def test_no_jump_at_sunset(self):
+        row = int((math.radians(10.0) + math.pi / 2) / math.pi * 128)
+        vals = [self.sky(a, True)[row, :, :3].mean() for a in (0.5, 0.0, -0.5)]
+        self.assertLess(max(vals) / min(vals), 1.5)

@@ -447,6 +447,7 @@ class ADD_OT_terragen_real(bpy.types.Operator):
                                             "(for Terragen's usual 30 m grid) above the area's middle ground, "
                                             "and at least 300 m over its highest point")
     foliage: BoolProperty(name='Foliage', default=False)
+    twilight: BoolProperty(name='Twilight sky', default=True, description="Light the air by where the sun's own rays reach it, so the sky keeps a sunset's glow toward the sun, the Earth's shadow and the pink band above it after the sun has gone down (Terragen's own sky goes one plain colour all round once the sun sets). The atmosphere's colours, haze, sunset reddening, glow and sky light all still apply; a little slower to prepare")
     night_sky: BoolProperty(name='Night sky', default=True,
                             description='With the sun set by date and time: the stars, the Milky Way and the Moon '
                                         'where they stand, a sky that darkens through twilight, and moonlight')
@@ -484,6 +485,7 @@ class ADD_OT_terragen_real(bpy.types.Operator):
             if self.clouds:
                 lay.prop(self, 'cloud_height')
             lay.prop(self, 'foliage')
+            lay.prop(self, 'twilight')
 
     def execute(self, context):
         import numpy as np
@@ -585,7 +587,8 @@ class ADD_OT_terragen_real(bpy.types.Operator):
                                       water='ON' if sea else 'OFF',
                                       clouds='AUTO' if self.clouds and earth else 'OFF',
                                       large=large, horizon_water=self.horizon_water and sea, effects=[],
-                                      foliage=foliage.layers_for_build(context.scene) if self.foliage and earth else None)
+                                      foliage=foliage.layers_for_build(context.scene) if self.foliage and earth else None,
+                                      twilight=self.twilight and earth)
         finally:
             build.PLANET_RADIUS, atmosphere.EARTH_RADIUS = old_r, old_air
             build.CLOUD_TWILIGHT, build.CLOUD_SUNSET = old_tw, old_ss
