@@ -38,12 +38,13 @@ CREDIT = ('Stars: HYG database v4.1 (David Nash, astronexus.com), from Hipparcos
 # little slower on dusty Mars, to the night's own floor
 DARKEN = {'EARTH': 0.1, 'MARS': 0.07}
 NIGHT_FLOOR = 0.01
-NIGHT_GROUND = 0.02       # the light left on a moonless night (starlight, airglow), a little lifted for the photo
+NIGHT_GROUND = 0.035      # the light left on a moonless night (starlight, airglow), lifted for the photo
 MOONLIGHT = 0.08          # a full moon's light on the ground, against the sun's at the same height
-LIMIT_DARK = 6.5          # the faintest stars in a dark sky
+LIMIT_DARK = 7.3          # the faintest stars in a dark sky (a long exposure shows more than the eye)
 EXTINCTION = {'EARTH': 0.22, 'MARS': 0.5, 'MOON': 0.0}     # magnitudes per air mass at the zenith
 STAR_PIXELS = 0.75        # a faint star's radius, pixels
 STAR_GAIN = 1.2           # the brightness of a magnitude 1 star's middle
+SOFT_GAIN = 3.5          # makes up for the soft edge of each point
 STAR_SLOPE = 0.32         # brightness falls by 10 ** -slope per magnitude (the eye's and a photo's, not 0.4)
 
 
@@ -161,8 +162,13 @@ def temperature(bv):
 def local_stars(body, lat, lon, when, limit):
     """The stars above the horizon for the place and time: (unit vectors east, north, up;
     apparent magnitude after the air's dimming; colour temperature), down to magnitude limit."""
-    v = star_vectors(when) @ to_local(body, lat, lon, when).T
-    mag, ci = catalogue()[4], catalogue()[5]
+    vecs, mag, ci = star_vectors(when), catalogue()[4], catalogue()[5]
+    pl = planet_list(body, when)
+    if pl:
+        vecs = np.vstack([vecs, np.array([p[1] for p in pl])])
+        mag = np.concatenate([mag, [p[2] for p in pl]])
+        ci = np.concatenate([ci, [p[3] for p in pl]])
+    v = vecs @ to_local(body, lat, lon, when).T
     alt = np.degrees(np.arcsin(np.clip(v[:, 2], -1, 1)))
     if body == 'EARTH':
         new = alt + refraction(alt)
@@ -207,6 +213,63 @@ def moon_position(lat, lon, when):
     """(azimuth, altitude, illuminated fraction) of the Moon from a place on the Earth."""
     v, f = moon_local(lat, lon, when)
     return math.degrees(math.atan2(v[0], v[1])) % 360.0, math.degrees(math.asin(v[2])), f
+
+
+# ------------------------------------------------------------------ the planets
+# magnitude at 1 AU from the sun and from us, its phase terms (Mallama and Hilton 2018, Saturn
+# without its rings), and the B-V of its light
+PLANETS = {
+    'MERCURY': (-0.613, (6.328e-2, -1.6336e-3, 3.3644e-5, -3.4265e-7, 1.6893e-9, -3.0334e-12), 0.93),
+    'VENUS': (-4.384, (-1.044e-3, 3.687e-4, -2.814e-6, 8.938e-9), 0.82),
+    'EARTH': (-3.99, (1.0e-2,), 0.2),
+    'MARS': (-1.601, (2.267e-2, -1.302e-4), 1.36),
+    'JUPITER': (-9.395, (3.7e-4, 6.16e-4), 0.83),
+    'SATURN': (-8.914, (1.825e-2,), 1.04),
+}
+
+
+def _observer(body, T):
+    """The observing body's heliocentric ecliptic J2000 position, km."""
+    emb = np.array(planets._helio('EMB', T))
+    if body == 'MARS':
+        return np.array(planets._helio('MARS', T))
+    m = np.array(planets._moon_geo(T))
+    return emb + m * (81.3005 / 82.3005) if body == 'MOON' else emb - m / 82.3005
+
+
+def planet_list(body, when):
+    """[(name, ICRF unit vector, magnitude, B-V)] of the planets seen from body (the Earth, the
+    Moon or Mars), light time allowed for: JPL's approximate orbits, good to a few hundredths of a
+    degree for Venus and a tenth or so for Saturn."""
+    ut, T = _days(when)
+    obs = _observer(body, T)
+    ce, se = math.cos(planets.OBLIQUITY), math.sin(planets.OBLIQUITY)
+    out = []
+    for name, (h0, terms, bv) in PLANETS.items():
+        if name == body or (name == 'EARTH' and body != 'MARS'):
+            continue                   # the Earth is a disc, not a point, from the Moon: left out
+        key = 'EMB' if name == 'EARTH' else name
+        p = np.array(planets._helio(key, T))
+        for _ in range(2):             # where it was when the light left it
+            lt = np.linalg.norm(p - obs) / 299792.458 / 86400.0 / 36525.0
+            p = np.array(planets._helio(key, T - lt))
+        g = p - obs
+        r, d, s = np.linalg.norm(p), np.linalg.norm(g), np.linalg.norm(obs)
+        i = math.degrees(math.acos(max(-1.0, min(1.0, (r * r + d * d - s * s) / (2 * r * d)))))
+        mag = h0 + 5.0 * math.log10(r / planets.AU * d / planets.AU) + sum(c * i ** (k + 1) for k, c in enumerate(terms))
+        e = g / d
+        v = np.array([e[0], e[1] * ce - e[2] * se, e[1] * se + e[2] * ce])
+        out.append((name, v, mag, bv))
+    return out
+
+
+def planet_position(body, lat, lon, when, name):
+    """(azimuth, altitude before refraction, magnitude) of a planet from a place."""
+    for n, v, mag, bv in planet_list(body, when):
+        if n == name:
+            u = to_local(body, lat, lon, when) @ v
+            return math.degrees(math.atan2(u[0], u[1])) % 360.0, math.degrees(math.asin(u[2])), mag
+    return None
 
 
 # ------------------------------------------------------------------ what lights the night
@@ -265,6 +328,28 @@ def _bpy():
     return bpy
 
 
+EXPOSURE_NODE = 'Terragen star exposure'
+
+
+def _scene_exposure():
+    try:
+        return float(_bpy().context.scene.terragen_star_exposure)
+    except (AttributeError, TypeError):
+        return 0.0
+
+
+def set_exposure(stops):
+    """Brighten or dim the stars, planets and Milky Way by stops, in every material and world
+    that has them, without a rebuild (the rest of the picture is left as it is)."""
+    bpy = _bpy()
+    k = 2.0 ** stops
+    for t in [m.node_tree for m in bpy.data.materials if m.node_tree] + \
+             [w.node_tree for w in bpy.data.worlds if w.node_tree]:
+        for n in t.nodes:
+            if n.name.startswith(EXPOSURE_NODE):
+                n.inputs[1].default_value = k
+
+
 def _star_group():
     bpy = _bpy()
     name = 'Terragen stars'
@@ -321,7 +406,27 @@ def _star_material():
     L.new(temp.outputs['Fac'], bb.inputs['Temperature'])
     L.new(bb.outputs['Color'], mix.inputs['B'])
     L.new(mix.outputs['Result'], em.inputs['Color'])
-    L.new(bright.outputs['Fac'], em.inputs['Strength'])
+    expo = N.new('ShaderNodeMath')            # the scene's Star exposure, set by set_exposure()
+    expo.operation = 'MULTIPLY'
+    expo.name = expo.label = EXPOSURE_NODE
+    expo.inputs[1].default_value = 2.0 ** _scene_exposure()
+    # a soft point, brightest in the middle: (1 - facing) ** 6 across the little sphere
+    lw = N.new('ShaderNodeLayerWeight')
+    lw.inputs['Blend'].default_value = 0.5
+    prof = N.new('ShaderNodeMath')
+    prof.operation = 'POWER'
+    one = N.new('ShaderNodeMath')
+    one.operation = 'SUBTRACT'
+    one.inputs[0].default_value = 1.0
+    L.new(lw.outputs['Facing'], one.inputs[1])
+    L.new(one.outputs[0], prof.inputs[0])
+    prof.inputs[1].default_value = 6.0
+    soft = N.new('ShaderNodeMath')
+    soft.operation = 'MULTIPLY'
+    L.new(bright.outputs['Fac'], soft.inputs[0])
+    L.new(prof.outputs[0], soft.inputs[1])
+    L.new(soft.outputs[0], expo.inputs[0])
+    L.new(expo.outputs[0], em.inputs['Strength'])
     # light added to the sky behind, never hiding it (a star fainter than a moonlit sky adds little)
     add = N.new('ShaderNodeAddShader')
     L.new(N.new('ShaderNodeBsdfTransparent').outputs[0], add.inputs[0])
@@ -344,8 +449,9 @@ def star_object(name, collection, vecs, mags, temps, limit):
     # brightness fades to nothing at the limit so no star pops in
     bright = STAR_GAIN * 10.0 ** (-STAR_SLOPE * (mags - 1.0))
     fade = np.clip((limit - mags) / 0.8, 0.0, 1.0)
-    size = STAR_PIXELS * (1.0 + 0.45 * np.clip(2.5 - mags, 0.0, 4.0))
-    bright = bright * fade / (size / STAR_PIXELS) ** 1.2
+    # the brightest (Sirius, Jupiter, Venus) a little glow, as in a photograph
+    size = STAR_PIXELS * (1.0 + 0.55 * np.clip(2.5 - mags, 0.0, 7.0))
+    bright = SOFT_GAIN * bright * fade / (size / STAR_PIXELS) ** 1.4
     for nm, vals in (('size', size), ('brightness', bright), ('temperature', temps)):
         a = me.attributes.new(nm, 'FLOAT', 'POINT')
         a.data.foreach_set('value', vals.astype(np.float32))
@@ -428,10 +534,75 @@ def moon_object(name, collection, plan):
     return ob
 
 
-def milky_way(world, M, strength, body):
-    """Add the Milky Way to what the camera sees of the world's sky.  M: ICRF to local matrix."""
+# NASA's Deep Star Maps 2020, the Milky Way without the Hipparcos and Tycho stars: all-sky, in
+# ICRF right ascension and declination, plate carree centred on 0h with right ascension growing
+# to the left, which is just how an Environment Texture reads an ICRF direction.
+MILKY_URL = 'https://svs.gsfc.nasa.gov/vis/a000000/a004800/a004851/milkyway_2020_{res}.exr'
+MILKY_CREDIT = ('Milky Way: NASA/Goddard Space Flight Center Scientific Visualization Studio, Deep Star Maps 2020 '
+                '(Hipparcos-2, Tycho-2 and Gaia DR2, ESA/Gaia/DPAC)')
+MILKY_LEVEL = 0.06        # the map's brightest Milky Way (its 99.5th percentile) on a dark night, display units
+MILKY_FILE = None         # a local map to use instead (tests)
+
+
+def milky_image(res='4k', fetch=True):
+    """NASA's Milky Way map as a Blender image, downloaded once into the add-on's cache; None
+    when it can't be had (offline, not allowed online, or the download failed)."""
+    bpy = _bpy()
+    name = 'Terragen Milky Way %s' % res
+    img = bpy.data.images.get(name)
+    if img is not None:
+        return img
+    from . import planets as _p
+    if MILKY_FILE:
+        path = MILKY_FILE
+    else:
+        folder = os.path.join(os.path.dirname(_cache_dir()), 'milkyway')
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, 'milkyway_2020_%s.exr' % res)
+    if not os.path.exists(path):
+        if not fetch or not _p._online():
+            return None
+        import urllib.request
+        try:
+            req = urllib.request.Request(MILKY_URL.format(res=res), headers={'User-Agent': _p.USER_AGENT})
+            with urllib.request.urlopen(req, timeout=300) as r, open(path + '.part', 'wb') as f:
+                while True:
+                    b = r.read(1 << 20)
+                    if not b:
+                        break
+                    f.write(b)
+            os.replace(path + '.part', path)
+        except OSError as e:
+            print('Terragen night sky: no Milky Way map (%s); drawing one' % e)
+            return None
+    img = bpy.data.images.load(path, check_existing=True)
+    img.name = name
+    names = [c.identifier for c in img.colorspace_settings.bl_rna.properties['name'].enum_items]
+    for cs in ('Linear Rec.709', 'Linear'):
+        if cs in names:
+            img.colorspace_settings.name = cs
+            break
+    # its level: the brightest of the band, to set MILKY_LEVEL by
+    px = np.empty(img.size[0] * img.size[1] * 4, np.float32)
+    img.pixels.foreach_get(px)
+    lum = px.reshape(-1, 4)[::7, :3] @ np.array([0.2126, 0.7152, 0.0722], np.float32)
+    img['terragen_level'] = float(np.percentile(lum, 99.5)) or 1.0
+    return img
+
+
+def _cache_dir():
+    from . import realplace
+    return realplace.cache_dir()
+
+
+def milky_way(world, M, strength, body, image=None):
+    """Add the Milky Way to what the camera sees of the world's sky.  M: ICRF to local matrix.
+    image: NASA's map (milky_image()); without it a Milky Way is drawn."""
     if strength <= 0.0 or world is None or not world.use_nodes:
         return
+    if image is not None:
+        return _milky_from_image(world, M, strength, body, image)
+
     nt = world.node_tree
     bg = next((n for n in nt.nodes if n.type == 'BACKGROUND'), None)
     if bg is None or not bg.inputs['Color'].is_linked:
@@ -497,6 +668,7 @@ def milky_way(world, M, strength, body):
         math_node('GREATER_THAN', up, 0.0)
     glow = math_node('MULTIPLY', glow, horizon)
     glow = math_node('MULTIPLY', glow, 0.045 * strength)
+    glow = _exposed(N, L, glow)
     lp = N.new('ShaderNodeLightPath')
     glow = math_node('MULTIPLY', glow, lp.outputs['Is Camera Ray'])
     col = N.new('ShaderNodeMix')
@@ -509,6 +681,68 @@ def milky_way(world, M, strength, body):
     L.new(src, col.inputs['A'])
     L.new(tint.outputs[0], col.inputs['B'])
     L.new(col.outputs['Result'], bg.inputs['Color'])
+
+
+def _milky_from_image(world, M, strength, body, image):
+    from mathutils import Matrix
+    nt = world.node_tree
+    bg = next((n for n in nt.nodes if n.type == 'BACKGROUND'), None)
+    if bg is None or not bg.inputs['Color'].is_linked:
+        return
+    N, L = nt.nodes, nt.links
+    src = bg.inputs['Color'].links[0].from_socket
+    tc = N.new('ShaderNodeTexCoord')
+    nrm = N.new('ShaderNodeVectorMath')
+    nrm.operation = 'NORMALIZE'
+    L.new(tc.outputs['Generated'], nrm.inputs[0])
+    # the place's east, north, up back to ICRF, where the map is drawn
+    rot = N.new('ShaderNodeMapping')
+    rot.vector_type = 'VECTOR'
+    rot.inputs['Rotation'].default_value = Matrix([list(map(float, r)) for r in M.T]).to_euler('XYZ')
+    L.new(nrm.outputs[0], rot.inputs['Vector'])
+    env = N.new('ShaderNodeTexEnvironment')
+    env.image = image
+    env.interpolation = 'Cubic'
+    L.new(rot.outputs['Vector'], env.inputs['Vector'])
+    sep = N.new('ShaderNodeSeparateXYZ')
+    L.new(nrm.outputs[0], sep.inputs[0])
+
+    def m(op, a, b):
+        n = N.new('ShaderNodeMath')
+        n.operation = op
+        for i, v in enumerate((a, b)):
+            if isinstance(v, (int, float)):
+                n.inputs[i].default_value = v
+            else:
+                L.new(v, n.inputs[i])
+        return n.outputs[0]
+    k = EXTINCTION[body]
+    up = m('MAXIMUM', sep.outputs['Z'], 0.0)
+    horizon = m('EXPONENT', m('DIVIDE', -k * 1.2, m('ADD', up, 0.05)), 0.0) if k > 0 else m('GREATER_THAN', up, 0.0)
+    lp = N.new('ShaderNodeLightPath')
+    gain = m('MULTIPLY', m('MULTIPLY', horizon, lp.outputs['Is Camera Ray']),
+             MILKY_LEVEL * strength / float(image.get('terragen_level', 1.0)))
+    gain = _exposed(N, L, gain)
+    sc = N.new('ShaderNodeVectorMath')
+    sc.operation = 'SCALE'
+    L.new(env.outputs['Color'], sc.inputs[0])
+    L.new(gain, sc.inputs['Scale'])
+    add = N.new('ShaderNodeVectorMath')
+    add.operation = 'ADD'
+    L.new(src, add.inputs[0])
+    L.new(sc.outputs['Vector'], add.inputs[1])
+    L.new(add.outputs['Vector'], bg.inputs['Color'])
+    world['terragen_milky_way'] = image.name
+
+
+def _exposed(N, L, sock):
+
+    n = N.new('ShaderNodeMath')
+    n.operation = 'MULTIPLY'
+    n.name = n.label = EXPOSURE_NODE
+    n.inputs[1].default_value = 2.0 ** _scene_exposure()
+    L.new(sock, n.inputs[0])
+    return n.outputs[0]
 
 
 def _unit(ra_deg, dec_deg):
@@ -533,7 +767,9 @@ def add_night(context, made, body, lat, lon, when, sun, plan):
         plan = dict(plan, sun_heading=sun[0], sun_alt=sun[1])
         made['moon'] = moon_object(name + ' moon', coll, plan)
     M = to_local(body, lat, lon, when)
-    milky_way(context.scene.world, M, plan.get('milky', 0.0), body)
+    img = milky_image() if plan.get('milky', 0.0) > 0.0 else None
+    milky_way(context.scene.world, M, plan.get('milky', 0.0), body, img)
+    made['milky_credit'] = MILKY_CREDIT if img is not None else "Milky Way: drawn"
     follow(context.scene)
 
 

@@ -212,3 +212,28 @@ class TestNight(unittest.TestCase):
         self.assertGreater(len(mag), 25000)
         self.assertLess(mag.min(), -1.0)              # Sirius
         self.assertAlmostEqual(NS.temperature(ci[mag.argmin()]), 9900, delta=600)
+
+
+class TestPlanets(unittest.TestCase):
+    # JPL Horizons (airless apparent azimuth, elevation and APmag) from 46.8523 N 121.7603 W
+    HZ = [('VENUS', (2026, 8, 13, 3, 45), 253.308085, 10.315837, -4.409),
+          ('VENUS', (2026, 8, 13, 4, 15), 258.948101, 5.328638, -4.409),
+          ('JUPITER', (2027, 1, 10, 14, 0), 248.399905, 37.110598, -2.467),
+          ('MARS', (2027, 1, 10, 14, 0), 230.737359, 43.668120, -0.342),
+          ('SATURN', (2026, 8, 13, 3, 45), 66.380424, -16.304264, 0.570)]
+
+    def test_against_horizons(self):
+        for name, t, az0, el0, mag0 in self.HZ:
+            az, el, mag = NS.planet_position('EARTH', 46.8523, -121.7603,
+                                             datetime.datetime(*t, tzinfo=datetime.timezone.utc), name)
+            tol = 0.12 if name == 'SATURN' else 0.04
+            self.assertLess(abs((az - az0 + 180) % 360 - 180) * math.cos(math.radians(el0)), tol, name)
+            self.assertLess(abs(el - el0), tol, name)
+            # Saturn's rings, left out, brighten it by a few tenths
+            self.assertLess(abs(mag - mag0), 0.3 if name == 'SATURN' else 0.05, name)
+
+    def test_which(self):
+        w = datetime.datetime(2026, 8, 13, 4, 0, tzinfo=datetime.timezone.utc)
+        self.assertNotIn('EARTH', [p[0] for p in NS.planet_list('EARTH', w)])
+        self.assertIn('EARTH', [p[0] for p in NS.planet_list('MARS', w)])
+        self.assertNotIn('MARS', [p[0] for p in NS.planet_list('MARS', w)])

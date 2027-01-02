@@ -681,6 +681,8 @@ class VIEW3D_PT_terragen_place(bpy.types.Panel):
             return
         _sun_lines(lay, pl, pl.latitude, pl.longitude)
         lay.operator('terragen.sun_apply', icon='LIGHT_SUN')
+        lay.separator()
+        lay.prop(context.scene, 'terragen_star_exposure')
 
 
 def menu_func_add(self, context):
@@ -695,6 +697,11 @@ def register():
     for c in CLASSES:
         bpy.utils.register_class(c)
     bpy.types.Scene.terragen_place = bpy.props.PointerProperty(type=TerragenPlace)
+    bpy.types.Scene.terragen_star_exposure = FloatProperty(
+        name='Star exposure', default=0.0, min=-6.0, max=8.0, step=25, precision=2,
+        description='Stops: brightens (or dims) only the stars, planets and Milky Way of a night sky, '
+                    'at once and without a rebuild. Color Management\'s Exposure brightens the whole picture',
+        update=lambda self, context: nightsky.set_exposure(self.terragen_star_exposure))
     bpy.types.VIEW3D_MT_add.append(menu_func_add)
     nightsky.register()
 
@@ -702,6 +709,7 @@ def register():
 def unregister():
     nightsky.unregister()
     bpy.types.VIEW3D_MT_add.remove(menu_func_add)
+    del bpy.types.Scene.terragen_star_exposure
     del bpy.types.Scene.terragen_place
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)

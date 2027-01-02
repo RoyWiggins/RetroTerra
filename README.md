@@ -188,6 +188,8 @@ craters 4.9, 4.0 and 4.1 km deep from rim to floor (published: about 4.7, 3.8 an
 
 #### Night skies
 
+![Mount Rainier on a moonless night, with NASA's Milky Way](examples/renders/night_sky_milky_way.jpg)
+
 ![Mount Rainier on a moonless night with the Milky Way, and by a rising gibbous moon](examples/renders/night_sky_rainier.jpg)
 
 With the sun set by date and time, Terragen Real Place's **Night sky** (on by default) puts in
@@ -207,22 +209,44 @@ Sun from Date panel rebuilds a landscape with the night for a new time.
   date and turned by the sidereal time, with refraction near the horizon; on the Moon and Mars
   turned by the same models of their spin as their sun. Against astropy, seven bright stars from
   two places come within 0.008° (what's left is nutation and aberration, which are left out).
-- **How they look:** each star is a point of light a fixed one and a half pixels across (up to about
-  four for the brightest), whatever the lens and the image size, coloured by its B-V index and
+- **How they look:** each star is a soft point of light a fixed one and a half pixels across (up to
+  about eight, with a glow, for the brightest), whatever the lens and the image size, coloured by its B-V index and
   as bright as its magnitude, dimmed through more air near the horizon (none on the Moon, more on
-  dusty Mars). They fade in through twilight: the faintest shown is magnitude 6.5 on a dark
-  night, about 3 at the end of civil twilight, and fewer under a bright Moon. The stars and the
+  dusty Mars). They fade in through twilight: the faintest shown is magnitude 7.3 on a dark
+  night (a long exposure's, more than the eye's 6.5), about 4 at the end of civil twilight, and
+  fewer under a bright Moon. The stars and the
   Moon are kept centred on the camera by a handler, so moving the camera or changing the lens
   needs no rebuild.
-- **The Milky Way** is drawn, not from a survey: a band along the galactic plane, brighter and
-  wider toward the centre in Sagittarius, with the Great Rift and noise for its clouds, so it is
-  where it should be but its detail is invented. It shows only on dark nights.
+- **The Milky Way** is NASA's: the Milky Way layer of the
+  [Deep Star Maps 2020](https://svs.gsfc.nasa.gov/4851) from NASA Goddard's Scientific
+  Visualization Studio, an all-sky map made from about 1.7 billion stars of Hipparcos-2, Tycho-2
+  and Gaia DR2 with the bright Hipparcos and Tycho stars left out, so none shows twice. NASA asks
+  for credit to "NASA/Goddard Space Flight Center Scientific Visualization Studio", with Gaia DR2
+  to ESA/Gaia/DPAC. The add-on downloads its 4k map (35 MB) once, when a night first needs it,
+  and keeps it with the height tiles; offline, or where Blender isn't allowed online, it draws a
+  rough Milky Way instead. The map is in J2000 right ascension and declination and is turned
+  with the stars, dimmed toward the horizon as they are; it shows only on dark nights.
+- **Planets:** Mercury, Venus, Mars, Jupiter and Saturn (and from Mars the Earth), as points among
+  the stars, placed by JPL's approximate orbits with the light's travel time and as bright as
+  their phase and distance make them (Mallama and Hilton 2018). Against JPL Horizons from Mount
+  Rainier, Venus comes within 0.01° and 0.01 magnitudes, Mars and Jupiter within 0.03° and 0.03,
+  and Saturn within 0.1°, about 0.2 magnitudes dim as its rings are left out.
+
+![Venus over Mount Rainier in the evening twilight](examples/renders/night_sky_venus.jpg)
+
+- **Star exposure** (the Sun from Date panel) brightens or dims, in stops, only the stars, planets
+  and Milky Way of every night sky in the file, at once and without a rebuild. Color
+  Management's Exposure still brightens the whole picture, land and sky included.
+
+![Star exposure at -1.5, 0 and +1.5 stops](examples/renders/night_sky_star_exposure.jpg)
 - **The Moon** (from the Earth) is a disc of its true size, lit on the sun's side, placed by the
   Astronomical Almanac's low-precision formula with the parallax: within about 0.2° of astropy,
   under half its width.
 
-Left out for now: the planets, the Earth in the lunar sky and Mars's moons, the Moon's real
-face (its seas are noise), airglow and light pollution, and twinkling. Night sky needs the sun
+Left out for now: Uranus and Neptune, the Earth as a disc in the lunar sky and Mars's moons,
+Saturn's rings in its brightness, the Moon's real face (its seas are noise), the stars between
+magnitudes 7.5 and 11.5 (in neither the catalogue nor NASA's map), airglow and light pollution,
+and twinkling. Night sky needs the sun
 set by date and time, as a time is needed to place the stars.
 
 ### Large terrains and water to the horizon
