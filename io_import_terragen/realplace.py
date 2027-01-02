@@ -22,7 +22,7 @@ import datetime
 import bpy
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 
-from . import atmosphere, build, cover, foliage, formats, landscape, planets, water_effects
+from . import atmosphere, build, cover, foliage, formats, landscape, nightsky, planets, water_effects
 
 URL = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'
 TILE = 256
@@ -443,6 +443,9 @@ class ADD_OT_terragen_real(bpy.types.Operator):
     horizon_water: BoolProperty(name='Water to the horizon', default=False)
     clouds: BoolProperty(name='Clouds', default=False)
     foliage: BoolProperty(name='Foliage', default=False)
+    night_sky: BoolProperty(name='Night sky', default=True,
+                            description='With the sun set by date and time: the stars, the Milky Way and the Moon '
+                                        'where they stand, a sky that darkens through twilight, and moonlight')
     __annotations__.update(_sun_props())
 
     def draw(self, context):
@@ -469,6 +472,7 @@ class ADD_OT_terragen_real(bpy.types.Operator):
         _draw_sun(lay, self)
         if self.sun_mode == 'DATE':
             _sun_lines(lay, self, self.latitude, self.longitude)
+            lay.prop(self, 'night_sky')
         if self.body == 'EARTH':
             lay.prop(self, 'sea')
             lay.prop(self, 'horizon_water')
@@ -536,6 +540,13 @@ class ADD_OT_terragen_real(bpy.types.Operator):
         if not earth and sun is not None and self.sun_mode == 'DATE':
             # the sun's own size from there (Mars: about two thirds of the Earth's)
             world['ATLI']['SUN ']['DIAM'] = planets.sun_diameter(self.body, when_of(self))
+        plan = None
+        if self.night_sky and self.sun_mode == 'DATE' and sun is not None:
+            plan = nightsky.night_plan(self.body, self.latitude, lon, when_of(self), sun)
+            if sun[1] < 0.0:
+                nightsky.apply_plan(world, atmos, plan)
+            elif self.body != 'MOON':
+                plan['limit'] = -30.0          # daylight: no stars, though the Moon may be up
         large = points > 1025
         name = ('Real %.3f %.3f' if earth else self.body.title() + ' %.3f %.3f') % (self.latitude, lon)
         old_r, old_air = build.PLANET_RADIUS, atmosphere.EARTH_RADIUS
@@ -551,6 +562,8 @@ class ADD_OT_terragen_real(bpy.types.Operator):
                                       foliage=foliage.layers_for_build(context.scene) if self.foliage and earth else None)
         finally:
             build.PLANET_RADIUS, atmosphere.EARTH_RADIUS = old_r, old_air
+        if plan is not None:
+            nightsky.add_night(context, made, self.body, self.latitude, lon, when_of(self), sun, plan)
         if earth:
             names, lines = credits_for(*bounds)
         else:
@@ -683,9 +696,11 @@ def register():
         bpy.utils.register_class(c)
     bpy.types.Scene.terragen_place = bpy.props.PointerProperty(type=TerragenPlace)
     bpy.types.VIEW3D_MT_add.append(menu_func_add)
+    nightsky.register()
 
 
 def unregister():
+    nightsky.unregister()
     bpy.types.VIEW3D_MT_add.remove(menu_func_add)
     del bpy.types.Scene.terragen_place
     for c in reversed(CLASSES):

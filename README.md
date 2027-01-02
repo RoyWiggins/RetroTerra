@@ -186,6 +186,45 @@ dates in tests/test_realplace.py, one of them by the Moon's south pole. As check
 Olympus Mons' summit reads 21,290 m (MOLA: 21,287 m), and Tycho, Copernicus and Shackleton
 craters 4.9, 4.0 and 4.1 km deep from rim to floor (published: about 4.7, 3.8 and 4.2 km).
 
+#### Night skies
+
+![Mount Rainier on a moonless night with the Milky Way, and by a rising gibbous moon](examples/renders/night_sky_rainier.jpg)
+
+With the sun set by date and time, Terragen Real Place's **Night sky** (on by default) puts in
+the stars where they stand for the place, date and time, on the Earth, the Moon or Mars, with the
+Milky Way, and from the Earth the Moon with its phase. The sky darkens after sunset (tenfold for
+every ten degrees the sun is below the horizon, to the night's floor at about 20 degrees), the
+stars come out as it does, and a Moon that outshines the twilight takes the sun's place as the
+light: the sky, haze and ground are lit by it, a twelfth as bright as a full sun at the same
+height would, less for a thinner moon. As in a long exposure, the night is shown lighter than
+the eye sees it, so moonlit ground reads and the stars show. **Set Sun on Landscape** in the
+Sun from Date panel rebuilds a landscape with the night for a new time.
+
+- **Stars:** the [HYG database](https://github.com/astronexus/HYG-Database) v4.1 (David Nash;
+  Hipparcos, the Yale Bright Star Catalog and Gliese), CC BY-SA 4.0, which asks for credit. The
+  add-on keeps its stars to magnitude 7.5 (25,791 of them) in `stars_hyg41.csv.gz`, a subset under
+  the same licence. Each is placed from its J2000 position and proper motion, precessed to the
+  date and turned by the sidereal time, with refraction near the horizon; on the Moon and Mars
+  turned by the same models of their spin as their sun. Against astropy, seven bright stars from
+  two places come within 0.008° (what's left is nutation and aberration, which are left out).
+- **How they look:** each star is a point of light a fixed one and a half pixels across (up to about
+  four for the brightest), whatever the lens and the image size, coloured by its B-V index and
+  as bright as its magnitude, dimmed through more air near the horizon (none on the Moon, more on
+  dusty Mars). They fade in through twilight: the faintest shown is magnitude 6.5 on a dark
+  night, about 3 at the end of civil twilight, and fewer under a bright Moon. The stars and the
+  Moon are kept centred on the camera by a handler, so moving the camera or changing the lens
+  needs no rebuild.
+- **The Milky Way** is drawn, not from a survey: a band along the galactic plane, brighter and
+  wider toward the centre in Sagittarius, with the Great Rift and noise for its clouds, so it is
+  where it should be but its detail is invented. It shows only on dark nights.
+- **The Moon** (from the Earth) is a disc of its true size, lit on the sun's side, placed by the
+  Astronomical Almanac's low-precision formula with the parallax: within about 0.2° of astropy,
+  under half its width.
+
+Left out for now: the planets, the Earth in the lunar sky and Mars's moons, the Moon's real
+face (its seas are noise), airglow and light pollution, and twinkling. Night sky needs the sun
+set by date and time, as a time is needed to place the stars.
+
 ### Large terrains and water to the horizon
 
 ![A 4097-point landscape, 123 km across](examples/renders/large_4097.jpg)

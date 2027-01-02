@@ -150,3 +150,65 @@ class TestPlanetMaps(unittest.TestCase):
         self.assertIn('SLDEM2015', P.source_for('MOON', -10.0, 10.0)['name'])
         self.assertIn('LOLA, 118', P.source_for('MOON', -89.0, -85.0)['name'])
         self.assertIn('MESA', P.source_for('MARS', 18.0, 19.0)['name'])
+
+
+# ---------------------------------------------------------------- night skies
+from io_import_terragen import nightsky as NS  # noqa: E402
+
+# star, J2000 ra and dec (degrees), and astropy 8.0's azimuth and altitude with no refraction,
+# from 46.85 N 121.76 W at 2026-08-02 05:30 UTC and from 33.87 S 151.21 E at 2027-03-01 12:00 UTC
+ASTROPY_STARS = [
+    ('Polaris', 37.95456, 89.26411, 0, 0.646, 46.403), ('Vega', 279.23473, 38.78369, 0, 141.480, 80.104),
+    ('Arcturus', 213.9153, 19.1824, 0, 259.405, 35.934), ("Barnard's", 269.45208, 4.69339, 0, 183.342, 48.264),
+    ('Sirius', 101.28716, -16.71612, 1, 296.457, 59.107), ('Acrux', 186.6496, -63.0991, 1, 148.063, 44.629),
+    ('Betelgeuse', 88.79294, 7.40706, 1, 308.756, 33.260),
+]
+PLACES = [(46.85, -121.76, (2026, 8, 2, 5, 30)), (-33.87, 151.21, (2027, 3, 1, 12, 0))]
+
+
+class TestNight(unittest.TestCase):
+    def _star(self, ra0, dec0):
+        import numpy as np
+        ra, dec = NS.catalogue()[:2]
+        d = np.sin(dec) * math.sin(math.radians(dec0)) + np.cos(dec) * math.cos(math.radians(dec0)) * np.cos(ra - math.radians(ra0))
+        return int(d.argmax())
+
+    def test_stars_against_astropy(self):
+        for name, ra0, dec0, k, az0, alt0 in ASTROPY_STARS:
+            lat, lon, t = PLACES[k]
+            w = datetime.datetime(*t, tzinfo=datetime.timezone.utc)
+            v = NS.star_vectors(w)[self._star(ra0, dec0)] @ NS.to_local('EARTH', lat, lon, w).T
+            az, alt = math.degrees(math.atan2(v[0], v[1])) % 360, math.degrees(math.asin(v[2]))
+            sep = math.degrees(math.acos(min(1.0, math.sin(math.radians(alt)) * math.sin(math.radians(alt0))
+                                             + math.cos(math.radians(alt)) * math.cos(math.radians(alt0)) * math.cos(math.radians(az - az0)))))
+            self.assertLess(sep, 0.015, name)
+
+    def test_moon_against_astropy(self):
+        # astropy 8.0 (its built-in ephemeris): azimuth, altitude, illuminated fraction
+        for lat, lon, t, az0, alt0, f0 in [(46.85, -121.76, (2026, 8, 2, 5, 30), 98.185, 4.733, 0.872),
+                                          (47.8, -123.7, (2027, 1, 20, 6, 0), 175.032, 69.395, 0.923)]:
+            az, alt, f = NS.moon_position(lat, lon, datetime.datetime(*t, tzinfo=datetime.timezone.utc))
+            self.assertLess(abs(alt - alt0), 0.3)
+            self.assertLess(abs((az - az0 + 180) % 360 - 180) * math.cos(math.radians(alt0)), 0.3)
+            self.assertLess(abs(f - f0), 0.01)
+
+    def test_plan(self):
+        when = datetime.datetime(2026, 8, 13, 5, 30, tzinfo=datetime.timezone.utc)      # a moonless night
+        p = NS.night_plan('EARTH', 46.85, -121.76, when, (320.0, -20.0))
+        self.assertEqual(p['light'], 'SUN')
+        self.assertGreater(p['limit'], 6.0)
+        self.assertGreater(p['milky'], 0.8)
+        p = NS.night_plan('EARTH', 46.85, -121.76, datetime.datetime(2026, 8, 2, 6, 30, tzinfo=datetime.timezone.utc), (340.0, -18.0))
+        self.assertEqual(p['light'], 'MOON')           # a gibbous moon up
+        self.assertLess(p['limit'], NS.LIMIT_DARK - 0.3)      # fewer stars in the moonlit sky
+        p = NS.night_plan('EARTH', 46.85, -121.76, when, (280.0, -4.0))                  # dusk
+        self.assertLess(p['limit'], 4.0)
+        world = {}
+        NS.apply_plan(world, None, NS.night_plan('MARS', 0.0, 0.0, when, (90.0, -30.0)))
+        self.assertLess(world['ATLI']['SUN ']['STRE'], 0.1)
+
+    def test_catalogue(self):
+        ra, dec, pmra, pmdec, mag, ci = NS.catalogue()
+        self.assertGreater(len(mag), 25000)
+        self.assertLess(mag.min(), -1.0)              # Sirius
+        self.assertAlmostEqual(NS.temperature(ci[mag.argmin()]), 9900, delta=600)
