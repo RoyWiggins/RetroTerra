@@ -37,6 +37,7 @@ CREDIT = ('Stars: HYG database v4.1 (David Nash, astronexus.com), from Hipparcos
 # degrees on the Earth (civil dusk a quarter, astronomical night a fiftieth of sunset's), a
 # little slower on dusty Mars, to the night's own floor
 DARKEN = {'EARTH': 0.1, 'MARS': 0.07}
+SUNSET_GAIN = 3.0         # the afterglow on clouds, lifted as a photograph exposed for it would be
 NIGHT_FLOOR = 0.01
 NIGHT_GROUND = 0.035      # the light left on a moonless night (starlight, airglow), lifted for the photo
 MOONLIGHT = 0.08          # a full moon's light on the ground, against the sun's at the same height
@@ -161,7 +162,46 @@ def temperature(bv):
     return 4600.0 * (1.0 / (0.92 * bv + 1.7) + 1.0 / (0.92 * bv + 0.62))
 
 
-def local_stars(body, lat, lon, when, limit):
+def haze_extinction(settings, ground=0.0):
+    """Magnitudes per air mass from an atmosphere's own haze, blue sky and reddening layers (the
+    importer's scene settings), looking up from ground metres above the air's base: each layer
+    thins to half every half height, and at the ground hides light over its length L = 256
+    (1 / density - 1) grid units, as the engine has it at its usual 30 m grid.  Clear Terragen
+    air comes to about 0.2, near the Earth's real 0.15 to 0.25; dense haze to half a magnitude
+    and more."""
+    tau = 0.0
+    for dk, hk in (('haze_density', 'haze_half_height'), ('sky_density', 'sky_half_height'),
+                   ('red_density', 'red_half_height')):
+        v = settings.get(dk, 0.0)
+        if v <= 0.0:
+            continue
+        L = 256.0 * (1.0 / min(v, 0.999) - 1.0) * 30.0
+        hh = max(settings.get(hk, 64.0), 1e-3) * 30.0
+        tau += hh / math.log(2.0) / L * 0.5 ** (max(ground, 0.0) / hh)
+    return max(1.086 * tau, 0.05)
+
+
+def sunset_light(sun_alt, height, extinction=0.2, radius=6371000.0):
+    """The sunlight (r, g, b, as fractions of the full sun's) that reaches a cloud layer height
+    metres up when the sun is sun_alt degrees below the horizon, or None with the sun up.  The
+    ray from the sun skims the Earth at a tangent height h - R (1 - cos depression); below
+    nothing, it crosses the air once from there, some 38 air masses at the ground thinned by the
+    air's density there: the blue sky's scattering (Rayleigh, 0.05, 0.10 and 0.24 at red, green
+    and blue, 8 km half heights) and the haze's grey (extinction, 1.5 km).  So clouds glow orange
+    and red for the minutes the Earth's shadow takes to climb past them."""
+    if sun_alt >= 0.0:
+        return None
+    dep = math.radians(-sun_alt)
+    ht = height - radius * (1.0 - math.cos(dep))
+    if ht <= 0.0:
+        return (0.0, 0.0, 0.0)
+    ray = [t * 38.0 * math.exp(-ht / 8000.0) for t in (0.05, 0.10, 0.24)]
+    aer = extinction / 1.086 * 82.0 * math.exp(-ht / 1500.0)
+    # as a photograph exposed for the afterglow shows it, brighter than the light's own share
+    return tuple(min(SUNSET_GAIN * math.exp(-(r + aer)), 1.0) for r in ray)
+
+
+def local_stars(body, lat, lon, when, limit, extinction=None):
     """The stars above the horizon for the place and time: (unit vectors east, north, up;
     apparent magnitude after the air's dimming; colour temperature), down to magnitude limit."""
     vecs, mag, ci = star_vectors(when), catalogue()[4], catalogue()[5]
@@ -182,7 +222,8 @@ def local_stars(body, lat, lon, when, limit):
         alt = new
     else:
         keep = alt > -1.0
-    m = mag + EXTINCTION[body] * (airmass(alt) - 1.0)
+    k = EXTINCTION[body] if extinction is None else extinction
+    m = mag + k * (airmass(alt) - 1.0)
     keep &= m <= limit
     return v[keep], m[keep], temperature(ci[keep])
 
@@ -613,13 +654,13 @@ def _cache_dir():
     return realplace.cache_dir()
 
 
-def milky_way(world, M, strength, body, image=None):
+def milky_way(world, M, strength, body, image=None, extinction=None):
     """Add the Milky Way to what the camera sees of the world's sky.  M: ICRF to local matrix.
     image: NASA's map (milky_image()); without it a Milky Way is drawn."""
     if strength <= 0.0 or world is None or not world.use_nodes:
         return
     if image is not None:
-        return _milky_from_image(world, M, strength, body, image)
+        return _milky_from_image(world, M, strength, body, image, extinction)
 
     nt = world.node_tree
     bg = next((n for n in nt.nodes if n.type == 'BACKGROUND'), None)
@@ -680,7 +721,7 @@ def milky_way(world, M, strength, body, image=None):
     # dimmed toward the horizon by the air, and nothing below it
     sep = N.new('ShaderNodeSeparateXYZ')
     L.new(nrm.outputs[0], sep.inputs[0])
-    k = EXTINCTION[body]
+    k = EXTINCTION[body] if extinction is None else extinction
     up = math_node('MAXIMUM', sep.outputs['Z'], 0.0)
     horizon = math_node('EXPONENT', math_node('DIVIDE', -k * 1.2, math_node('ADD', up, 0.05))) if k > 0 else \
         math_node('GREATER_THAN', up, 0.0)
@@ -701,7 +742,7 @@ def milky_way(world, M, strength, body, image=None):
     L.new(col.outputs['Result'], bg.inputs['Color'])
 
 
-def _milky_from_image(world, M, strength, body, image):
+def _milky_from_image(world, M, strength, body, image, extinction=None):
     from mathutils import Matrix
     nt = world.node_tree
     bg = next((n for n in nt.nodes if n.type == 'BACKGROUND'), None)
@@ -734,7 +775,7 @@ def _milky_from_image(world, M, strength, body, image):
             else:
                 L.new(v, n.inputs[i])
         return n.outputs[0]
-    k = EXTINCTION[body]
+    k = EXTINCTION[body] if extinction is None else extinction
     up = m('MAXIMUM', sep.outputs['Z'], 0.0)
     horizon = m('EXPONENT', m('DIVIDE', -k * 1.2, m('ADD', up, 0.05)), 0.0) if k > 0 else m('GREATER_THAN', up, 0.0)
     lp = N.new('ShaderNodeLightPath')
@@ -777,7 +818,7 @@ def add_night(context, made, body, lat, lon, when, sun, plan):
     coll = ter.users_collection[0]
     name = ter.name[:-len(' terrain')] if ter.name.endswith(' terrain') else ter.name
     if plan['limit'] > 0.0:
-        vecs, mags, temps = local_stars(body, lat, lon, when, plan['limit'])
+        vecs, mags, temps = local_stars(body, lat, lon, when, plan['limit'], plan.get('extinction'))
         made['stars'] = star_object(name + ' stars', coll, vecs, mags, temps, plan['limit'])
         made['stars']['terragen_star_count'] = len(vecs)
         made['stars']['terragen_star_credit'] = CREDIT
@@ -786,7 +827,7 @@ def add_night(context, made, body, lat, lon, when, sun, plan):
         made['moon'] = moon_object(name + ' moon', coll, plan)
     M = to_local(body, lat, lon, when)
     img = milky_image() if plan.get('milky', 0.0) > 0.0 else None
-    milky_way(context.scene.world, M, plan.get('milky', 0.0), body, img)
+    milky_way(context.scene.world, M, plan.get('milky', 0.0), body, img, plan.get('extinction'))
     made['milky_credit'] = MILKY_CREDIT if img is not None else "Milky Way: drawn"
     follow(context.scene)
 

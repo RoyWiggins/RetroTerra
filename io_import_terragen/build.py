@@ -1833,6 +1833,10 @@ CLOUD_MARCH = True        # (CLOUD_ENGINE off) shade the clouds by a march towar
 CLOUD_MARCH_K = 4.0       # (CLOUD_ENGINE off) its shade over the engine's as read, fitted
 CLOUD_SHADOW = 1.0        # (sun below the horizon) how much a cloud shades itself from the sun
 CLOUD_SLANT = 1.0         # (sun below the horizon) how the self-shading grows as the sun sinks
+CLOUD_TWILIGHT = 1.0      # the sun's light on the clouds against the rest of the sun's: Real Place's night
+                          # sky dims the sun after sunset with the sky, but clouds high enough still catch it
+CLOUD_SUNSET = None       # Real Place after sunset: the sunlight (r, g, b) that reaches the cloud layer from
+                          # below the horizon, in place of the engine's own (which has none below it)
 CLOUD_SUN = 1.0           # (CLOUD_ENGINE off) sunlight on the clouds, over the engine's
 CLOUD_AMB = 1.0           # (CLOUD_ENGINE off) sky light on the clouds, over the engine's
 
@@ -2056,8 +2060,10 @@ def build_clouds(name, terrain, s, collection, haze=None, pixel_angle=None):
     ln99 = math.log(0.99)
     trans = T.math('EXPONENT', T.math('MULTIPLY', thick, ln99))
     # the sun's light crosses more of the layer the lower it is (normalised to 30 degrees up)
-    slant = (0.5 / max(math.sin(math.radians(s['sun_alt'])), 0.05)) ** CLOUD_SLANT   # (sun below the horizon)
-    sd = formats.sun_direction(s['sun_heading'], s['sun_alt'])
+    # after sunset (Real Place) the light reaches the layer level, from under the horizon
+    c_alt = max(s['sun_alt'], 1.5) if CLOUD_SUNSET is not None else s['sun_alt']
+    slant = (0.5 / max(math.sin(math.radians(c_alt)), 0.05)) ** CLOUD_SLANT   # (sun below the horizon)
+    sd = formats.sun_direction(s['sun_heading'], c_alt)
     if CLOUD_ENGINE and sd[2] > 0.01:
         # CloudMarch's flat-layer branch (0x1001d020, clouds.sun_march): from depth
         # z0 = -view.z / cell (within half the layer's depth) up to its top in steps of sun.z / 8,
@@ -2148,16 +2154,19 @@ def build_clouds(name, terrain, s, collection, haze=None, pixel_angle=None):
         # times the haze colour, the sun's colour being the atmosphere's at the layer's altitude
         # (sun_colour_at, 0x1001a100), all in the engine's units (u0 of this importer's)
         from . import atmosphere
-        sca = atmosphere.Atmosphere(s, terrain.w, terrain.h, terrain.scale).sun_colour(alt)
-        sunc = [u0 * s['sun_strength'] * sca[k] for k in range(3)]
+        sca = atmosphere.Atmosphere(s, terrain.w, terrain.h, terrain.scale).sun_colour(alt) \
+            if CLOUD_SUNSET is None else CLOUD_SUNSET
+        sunc = [u0 * s['sun_strength'] * sca[k] * CLOUD_TWILIGHT for k in range(3)]
         tint_k = list(s['haze_colour'])
         ks, ka = 1.0, 1.0
     else:
-        if ENGINE_ATMOSPHERE:
+        if CLOUD_SUNSET is not None:
+            dm = CLOUD_SUNSET
+        elif ENGINE_ATMOSPHERE:
             dm = sun_dimming(s, terrain, alt)
         else:
             dm = [t * d * 0.9 / 0.8 for t, d in zip(sun_transmittance(s['sun_alt']), atmosphere_dim(s))]
-        sunc = [SUN_K * s['sun_strength'] / 1.5 * s['sun_colour'][k] * dm[k] * FIT_LIGHT for k in range(3)]
+        sunc = [SUN_K * s['sun_strength'] / 1.5 * s['sun_colour'][k] * dm[k] * FIT_LIGHT * CLOUD_TWILIGHT for k in range(3)]
         tint_k = [0.5, 0.5, 0.5]
         ks, ka = CLOUD_SUN, CLOUD_AMB
     lit = T.math('MULTIPLY', phase, sun_t)

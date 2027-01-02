@@ -244,6 +244,20 @@ Sun from Date panel rebuilds a landscape with the night for a new time.
   Astronomical Almanac's low-precision formula with the parallax: within about 0.2° of astropy,
   under half its width.
 
+With **Clouds** on, the cloud layer stands in metres, not in grid points as in Terragen (where a
+landscape's coarser points lift it): the atmosphere's own height at Terragen's usual 30 m grid
+above the area's middle ground, and at least 300 m over its highest point, unless you set
+**Cloud height** (above sea level). Imported Terragen scenes keep the engine's own. At night,
+thick cloud hides the stars, planets, Milky Way and Moon behind it; moonlit clouds brighten
+toward the Moon. After sunset the clouds catch the sun's light until the Earth's shadow climbs
+past them, reddened on its long way through the air (a low layer for a degree or two, high
+cloud at 10 km for about three), brighter than its own share, as a photograph exposed for the
+afterglow shows it. Stars and the Milky Way dim toward the horizon by the atmosphere's own haze,
+from about 0.15 to 0.25 magnitudes an air mass in clear air to half a magnitude and more in
+dense haze.
+
+![Before and after: cloud height, clouds after sunset, and stars dimmed by haze](examples/renders/cloud_fixes_before_after.jpg)
+
 Left out for now: Uranus and Neptune, the Earth as a disc in the lunar sky and Mars's moons,
 Saturn's rings in its brightness, the Moon's real face (its seas are noise), the stars between
 magnitudes 7.5 and 11.5 (in neither the catalogue nor NASA's map), airglow and light pollution,

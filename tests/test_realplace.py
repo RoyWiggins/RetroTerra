@@ -237,3 +237,23 @@ class TestPlanets(unittest.TestCase):
         self.assertNotIn('EARTH', [p[0] for p in NS.planet_list('EARTH', w)])
         self.assertIn('EARTH', [p[0] for p in NS.planet_list('MARS', w)])
         self.assertNotIn('MARS', [p[0] for p in NS.planet_list('MARS', w)])
+
+
+class TestCloudsAtNight(unittest.TestCase):
+    def test_sunset_light(self):
+        self.assertIsNone(NS.sunset_light(2.0, 5000.0))
+        r, g, b = NS.sunset_light(-1.0, 5000.0)
+        self.assertGreater(r, g)
+        self.assertGreater(g, b)                       # reddened
+        self.assertEqual(NS.sunset_light(-4.0, 5000.0), (0.0, 0.0, 0.0))    # in the Earth's shadow
+        self.assertGreater(max(NS.sunset_light(-2.5, 10000.0)), 0.0)         # cirrus still lit
+
+    def test_haze_extinction(self):
+        import os
+        from io_import_terragen import formats
+        pre = os.path.join(os.path.dirname(NS.__file__), 'presets')
+        clear = NS.haze_extinction(formats.scene_settings(None, {}, None))
+        dense = NS.haze_extinction(formats.scene_settings(None, {}, formats.read_chunks(os.path.join(pre, 'Dense_average.atm'))))
+        self.assertTrue(0.1 < clear < 0.35, clear)
+        self.assertGreater(dense, 2 * clear)
+        self.assertLess(NS.haze_extinction(formats.scene_settings(None, {}, None), 3000.0), clear)   # less air above a peak

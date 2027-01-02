@@ -442,6 +442,10 @@ class ADD_OT_terragen_real(bpy.types.Operator):
                       description='Water at 0 m, over the sea and any land below sea level')
     horizon_water: BoolProperty(name='Water to the horizon', default=False)
     clouds: BoolProperty(name='Clouds', default=False)
+    cloud_height: FloatProperty(name='Cloud height', default=0.0, min=0.0, max=20000.0, unit='LENGTH',
+                                description="Of the cloud layer above sea level; 0: the atmosphere's own height "
+                                            "(for Terragen's usual 30 m grid) above the area's middle ground, "
+                                            "and at least 300 m over its highest point")
     foliage: BoolProperty(name='Foliage', default=False)
     night_sky: BoolProperty(name='Night sky', default=True,
                             description='With the sun set by date and time: the stars, the Milky Way and the Moon '
@@ -477,6 +481,8 @@ class ADD_OT_terragen_real(bpy.types.Operator):
             lay.prop(self, 'sea')
             lay.prop(self, 'horizon_water')
             lay.prop(self, 'clouds')
+            if self.clouds:
+                lay.prop(self, 'cloud_height')
             lay.prop(self, 'foliage')
 
     def execute(self, context):
@@ -540,9 +546,23 @@ class ADD_OT_terragen_real(bpy.types.Operator):
         if not earth and sun is not None and self.sun_mode == 'DATE':
             # the sun's own size from there (Mars: about two thirds of the Earth's)
             world['ATLI']['SUN ']['DIAM'] = planets.sun_diameter(self.body, when_of(self))
+        cloud_metres = None
+        if self.clouds and earth:
+            # the layer's altitude in metres, not in grid points (in grid points it would sit
+            # higher the coarser the points are)
+            cl = formats.scene_settings(terrain, world, atmos)['clouds']
+            if self.cloud_height > 0.0:
+                metres = self.cloud_height
+            else:
+                metres = max(float(np.median(h)) + cl['altitude'] * 30.0, float(h.max()) + 300.0)
+            world.setdefault('ATLI', {}).setdefault('CLDL', {})['ALT '] = metres / spacing
+            cloud_metres = metres
         plan = None
         if self.night_sky and self.sun_mode == 'DATE' and sun is not None:
             plan = nightsky.night_plan(self.body, self.latitude, lon, when_of(self), sun)
+            if earth:
+                plan['extinction'] = nightsky.haze_extinction(formats.scene_settings(terrain, world, atmos),
+                                                              float(np.median(h)))
             if sun[1] < 0.0:
                 nightsky.apply_plan(world, atmos, plan)
             elif self.body != 'MOON':
@@ -550,6 +570,12 @@ class ADD_OT_terragen_real(bpy.types.Operator):
         large = points > 1025
         name = ('Real %.3f %.3f' if earth else self.body.title() + ' %.3f %.3f') % (self.latitude, lon)
         old_r, old_air = build.PLANET_RADIUS, atmosphere.EARTH_RADIUS
+        old_tw, old_ss = build.CLOUD_TWILIGHT, build.CLOUD_SUNSET
+        if plan is not None and plan['light'] == 'SUN' and sun[1] < 0.0 and cloud_metres is not None:
+            # the sun after sunset is dimmed with the sky, but the clouds still catch its light
+            # until the Earth's shadow climbs past them, reddened on its long way through the air
+            build.CLOUD_TWILIGHT = 1.0 / max(plan['scale'], 1e-6)
+            build.CLOUD_SUNSET = nightsky.sunset_light(sun[1], cloud_metres, plan.get('extinction', 0.2))
         if self.curvature:
             build.PLANET_RADIUS = radius
         if not earth:
@@ -562,6 +588,7 @@ class ADD_OT_terragen_real(bpy.types.Operator):
                                       foliage=foliage.layers_for_build(context.scene) if self.foliage and earth else None)
         finally:
             build.PLANET_RADIUS, atmosphere.EARTH_RADIUS = old_r, old_air
+            build.CLOUD_TWILIGHT, build.CLOUD_SUNSET = old_tw, old_ss
         if plan is not None:
             nightsky.add_night(context, made, self.body, self.latitude, lon, when_of(self), sun, plan)
         if earth:
